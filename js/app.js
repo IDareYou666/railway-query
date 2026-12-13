@@ -65,8 +65,19 @@
         navigator.serviceWorker.register('sw.js').catch(() => {});
       }
     } catch (e) {
-      status('加载失败：' + e.message);
       console.error(e);
+      const isFetch = /Failed to fetch|NetworkError|load failed/i.test(e.message || '');
+      if (isFetch) {
+        status('数据加载失败：请通过 http(s) 网址打开，不要直接双击文件');
+        resultEl.innerHTML = '<div class="res-head">无法加载数据</div>' +
+          '<div class="res-sub">这个文件需要从网站打开。<br>' +
+          '• iPhone：用 Safari 打开网址<br>' +
+          '• 电脑：访问 https://idareyou666.github.io/railway-query/<br>' +
+          '不要直接双击 index.html 文件。</div>';
+        resultEl.classList.remove('hidden');
+      } else {
+        status('加载失败：' + e.message);
+      }
     }
   }
 
