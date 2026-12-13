@@ -44,11 +44,13 @@
     const distance = pathDistances(paths, points, vertices);
     // 按小时索引 interval，加速每分钟查询
     const byHour = indexIntervals(intervals, stations);
+    // 预计算每条 path 的屏幕包围盒（用于视口裁剪，手机性能关键）
+    const pathBounds = computePathBounds(paths, points, vertices);
 
     return {
       stations, paths, points, vertices, intervals, labels,
       trains: labels.trains, stationNames: labels.stations,
-      distance, byHour,
+      distance, byHour, pathBounds,
       // 缓存每个车次的区间列表
       _trainIvCache: new Map()
     };
@@ -71,6 +73,25 @@
       }
     }
     return dist;
+  }
+
+  // 预计算每条 path 的经纬范围 [minx, miny, maxx, maxy]（mercator 坐标）
+  function computePathBounds(paths, points, vertices) {
+    const n = paths.length - 1;
+    const b = new Float32Array(n * 4);
+    for (let p = 0; p < n; p++) {
+      let minx = 2, miny = 2, maxx = -1, maxy = -1;
+      const s = paths[p], e = paths[p + 1];
+      for (let c = s; c < e; c++) {
+        const vi = points[c] * 2;
+        const x = vertices[vi], y = vertices[vi + 1];
+        if (x < minx) minx = x; if (x > maxx) maxx = x;
+        if (y < miny) miny = y; if (y > maxy) maxy = y;
+      }
+      const o = p * 4;
+      b[o] = minx; b[o + 1] = miny; b[o + 2] = maxx; b[o + 3] = maxy;
+    }
+    return b;
   }
 
   // 按小时分桶索引 interval

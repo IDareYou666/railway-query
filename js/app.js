@@ -27,6 +27,11 @@
   let lastFrame = 0;
   let needRedraw = true;
 
+  // 离屏底图缓存：边界/铁路/站点只在视图变化时重画，列车层每帧画
+  const bgCanvas = document.createElement('canvas');
+  const bgCtx = bgCanvas.getContext('2d');
+  let bgDirty = true;
+
   // 中国范围 mercator 大致边界，用于限制平移
   const BOUNDS = { x0: 0.70, x1: 0.88, y0: 0.31, y1: 0.46 };
 
@@ -87,20 +92,32 @@
     canvas.width = Math.round(W * dpr);
     canvas.height = Math.round(H * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    bgCanvas.width = canvas.width; bgCanvas.height = canvas.height;
+    bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    bgDirty = true;
     needRedraw = true;
   }
 
   // ===== 渲染 =====
+  // 当前屏幕对应的 mercator 可视范围
+  function viewport() {
+    const [x0, y0] = screenToMerc(0, 0);
+    const [x1, y1] = screenToMerc(W, H);
+    return { x0, y0, x1, y1 };
+  }
+
   function draw() {
     ctx.clearRect(0, 0, W, H);
-    // 纯色背景
-    ctx.fillStyle = getComputedStyle(document.body).getPropertyValue('--bg-map') || '#0d1b2a';
-    ctx.fillRect(0, 0, W, H);
     if (!rail) return;
-
-    drawBoundaries();
-    drawRailways();
-    drawStations();
+    // 底图（边界+铁路+站点）只在视图变化时重画到离屏 canvas
+    if (bgDirty) {
+      drawBoundaries();
+      drawRailways();
+      drawStations();
+      bgDirty = false;
+    }
+    // 每帧把缓存底图贴上，再画动态列车层
+    ctx.drawImage(bgCanvas, 0, 0, W, H);
     drawTrains();
     if (selectedTrain != null) drawSelection();
   }
@@ -108,29 +125,29 @@
   function drawBoundaries() {
     if (!boundaries) return;
     const css = getComputedStyle(document.body);
-    ctx.lineWidth = 1;
-    // 省界
-    ctx.strokeStyle = css.getPropertyValue('--line-boundary').trim() || '#3a4a5a';
-    const fc = boundaries.province;
-    for (const f of fc.features) drawGeom(f.geometry, false);
-    // 九段线
-    ctx.strokeStyle = css.getPropertyValue('--line-dash').trim() || '#5a6a7a';
-    ctx.setLineDash([4, 3]);
-    for (const f of boundaries.boundary_line.features) drawGeom(f.geometry, false);
-    ctx.setLineDash([]);
+    // 底图画在离屏 canvas
+    bgCtx.fillStyle = css.getPropertyValue('--bg-map').trim() || '#0d1b2a';
+    bgCtx.fillRect(0, 0, W, H);
+    bgCtx.lineWidth = 1;
+    bgCtx.strokeStyle = css.getPropertyValue('--line-boundary').trim() || '#3a4a5a';
+    for (const f of boundaries.province.features) drawGeom(f.geometry, bgCtx);
+    bgCtx.strokeStyle = css.getPropertyValue('--line-dash').trim() || '#5a6a7a';
+    bgCtx.setLineDash([4, 3]);
+    for (const f of boundaries.boundary_line.features) drawGeom(f.geometry, bgCtx);
+    bgCtx.setLineDash([]);
   }
 
-  function drawGeom(geom, fill) {
+  function drawGeom(geom, g) {
     if (!geom) return;
     const drawRing = (ring) => {
       if (!ring.length) return;
-      ctx.beginPath();
+      g.beginPath();
       for (let i = 0; i < ring.length; i++) {
         const [mx, my] = R.lonLatToMercator(ring[i][0], ring[i][1]);
         const [x, y] = mercToScreen(mx, my);
-        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
       }
-      if (fill) ctx.fill(); else ctx.stroke();
+      g.stroke();
     };
     if (geom.type === 'MultiPolygon') {
       for (const poly of geom.coordinates) for (const ring of poly) drawRing(ring);
@@ -141,35 +158,46 @@
 
   function drawRailways() {
     const css = getComputedStyle(document.body);
-    ctx.strokeStyle = css.getPropertyValue('--line-rail').trim() || '#2f5d7c';
-    ctx.lineWidth = Math.max(0.6, Math.min(2, (view.zoom - 4) * 0.8));
-    ctx.beginPath();
-    const V = rail.vertices, P = rail.paths, PTS = rail.points;
-    // 按屏幕范围粗裁：只画中心附近的顶点连线（简化：全画，12万点在现代设备可承受）
+    bgCtx.strokeStyle = css.getPropertyValue('--line-rail').trim() || '#2f5d7c';
+    bgCtx.lineWidth = Math.max(0.6, Math.min(2, (view.zoom - 4) * 0.7));
+    const V = rail.vertices, P = rail.paths, PTS = rail.points, B = rail.pathBounds;
+    const vp = viewport();
+    // 低缩放时每个屏幕像素对应很多点，抽点以免画 99 万个点
+    const step = view.zoom < 6 ? 3 : (view.zoom < 8 ? 2 : 1);
+    bgCtx.beginPath();
+    let drawn = 0;
     for (let p = 0; p < P.length - 1; p++) {
+      const o = p * 4;
+      // 视口裁剪：整条线路不在屏幕内就跳过
+      if (B[o + 2] < vp.x0 || B[o] > vp.x1 || B[o + 3] < vp.y0 || B[o + 1] > vp.y1) continue;
       const s = P[p], e = P[p + 1];
       if (e - s < 2) continue;
       let prev = null;
-      for (let c = s; c < e; c++) {
+      for (let c = s; c < e; c += step) {
         const vi = PTS[c] * 2;
-        const [x, y] = mercToScreen(V[vi], V[vi + 1]);
-        if (prev) { ctx.moveTo(prev[0], prev[1]); ctx.lineTo(x, y); }
+        const x = W / 2 + (V[vi] - view.cx) * scale();
+        const y = H / 2 + (V[vi + 1] - view.cy) * scale();
+        if (prev) { bgCtx.moveTo(prev[0], prev[1]); bgCtx.lineTo(x, y); }
         prev = [x, y];
+        drawn++;
       }
     }
-    ctx.stroke();
+    bgCtx.stroke();
   }
 
   function drawStations() {
     if (view.zoom < 6.5) return; // 低缩放不画站点，避免杂乱
     const css = getComputedStyle(document.body);
-    ctx.fillStyle = css.getPropertyValue('--dot-station').trim() || '#7fb3d5';
+    bgCtx.fillStyle = css.getPropertyValue('--dot-station').trim() || '#7fb3d5';
     const S = rail.stations;
     const r = Math.max(0.8, (view.zoom - 6) * 0.6);
+    const vp = viewport();
     for (let i = 0; i < S.length; i++) {
-      const [x, y] = mercToScreen(S[i * 2], S[i * 2 + 1]);
-      if (x < -10 || y < -10 || x > W + 10 || y > H + 10) continue;
-      ctx.beginPath(); ctx.arc(x, y, r, 0, 6.283); ctx.fill();
+      const mx = S[i * 2], my = S[i * 2 + 1];
+      if (mx < vp.x0 || mx > vp.x1 || my < vp.y0 || my > vp.y1) continue;
+      const x = W / 2 + (mx - view.cx) * scale();
+      const y = H / 2 + (my - view.cy) * scale();
+      bgCtx.beginPath(); bgCtx.arc(x, y, r, 0, 6.283); bgCtx.fill();
     }
   }
 
@@ -290,7 +318,7 @@
       lastX = e.clientX; lastY = e.clientY;
       view.cx = clamp(view.cx - dx / scale(), BOUNDS.x0, BOUNDS.x1);
       view.cy = clamp(view.cy - dy / scale(), BOUNDS.y0, BOUNDS.y1);
-      needRedraw = true;
+      bgDirty = true; needRedraw = true;
     });
     canvas.addEventListener('pointerup', e => {
       dragging = false;
@@ -304,7 +332,7 @@
       view.cx += mx - nx; view.cy += my - ny;
       view.cx = clamp(view.cx, BOUNDS.x0, BOUNDS.x1);
       view.cy = clamp(view.cy, BOUNDS.y0, BOUNDS.y1);
-      needRedraw = true;
+      bgDirty = true; needRedraw = true;
     }, { passive: false });
     // 双指缩放
     let pinchDist = 0;
@@ -318,7 +346,7 @@
         e.preventDefault();
         const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
         view.zoom = clamp(view.zoom + Math.log2(d / pinchDist), 4.5, 12);
-        pinchDist = d; needRedraw = true;
+        pinchDist = d; bgDirty = true; needRedraw = true;
       }
     }, { passive: false });
   }
@@ -366,6 +394,7 @@
       view.cx = clamp(mx, BOUNDS.x0, BOUNDS.x1);
       view.cy = clamp(my, BOUNDS.y0, BOUNDS.y1);
       view.zoom = Math.max(view.zoom, 8);
+      bgDirty = true;
     }
   }
 
