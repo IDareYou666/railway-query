@@ -13,6 +13,8 @@
   const HISTORY_KEY = 'railway-search-history';
   const HISTORY_MAX = 6;
   const resultEl = document.getElementById('result');
+  const resultReopen = document.getElementById('resultReopen');
+  const reopenName = document.getElementById('reopenName');
   const closeBtn = document.getElementById('closeBtn');
   const clockEl = document.getElementById('clock');
   const legendCard = document.getElementById('legendCard');
@@ -428,7 +430,16 @@
       if (e.key === 'Escape') suggestEl.classList.add('hidden');
     });
     closeBtn.addEventListener('click', () => {
-      selectedTrain = null; followTrain = false; resultEl.classList.add('hidden'); needRedraw = true;
+      selectedTrain = null; followTrain = false;
+      resultEl.classList.add('hidden'); resultReopen.classList.add('hidden');
+      needRedraw = true;
+    });
+    // 点左上角入口重新展开结果卡
+    resultReopen.addEventListener('click', () => {
+      if (selectedTrain != null && rail) {
+        showResult(selectedTrain, rail.trains[selectedTrain]);
+        resultReopen.classList.add('hidden');
+      }
     });
     setInterval(updateClock, 1000);
 
@@ -438,7 +449,14 @@
       // 用户手动拖动地图 → 暂停镜头跟踪，让地图可自由滑动
       followTrain = false;
       suggestEl.classList.add('hidden');
-      if (!resultEl.classList.contains('hidden')) resultEl.classList.add('hidden');
+      if (!resultEl.classList.contains('hidden')) {
+        resultEl.classList.add('hidden');
+        // 保留选中车时，左上角显示重新展开入口
+        if (selectedTrain != null) {
+          reopenName.textContent = rail ? rail.trains[selectedTrain] : '车次';
+          resultReopen.classList.remove('hidden');
+        }
+      }
       dragging = true; lastX = e.clientX; lastY = e.clientY;
       canvas.setPointerCapture(e.pointerId);
     });
@@ -683,6 +701,7 @@
     html += '</div>';
     resultEl.innerHTML = html;
     resultEl.classList.remove('hidden');
+    resultReopen.classList.add('hidden');
   }
 
   function escapeHtml(s) {

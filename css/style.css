@@ -104,6 +104,17 @@ body {
   z-index: 5;
 }
 .result.hidden { display: none; }
+/* 结果卡收起后的重新展开入口（左上角） */
+.result-reopen {
+  position: absolute; top: calc(env(safe-area-inset-top) + 118px); left: 12px;
+  padding: 5px 11px; font-size: 12px; font-weight: 600;
+  background: var(--panel); color: var(--accent);
+  border: 1px solid var(--panel-border); border-radius: 12px;
+  box-shadow: 0 2px 8px rgba(30,50,70,.12);
+  cursor: pointer; z-index: 6; pointer-events: auto;
+}
+.result-reopen.hidden { display: none; }
+.result-reopen:active { background: rgba(33,97,140,.12); }
 /* 版权说明：右下角小字，致敬原站 */
 #credit {
   position: absolute; right: 10px; bottom: calc(env(safe-area-inset-bottom) + 82px);
