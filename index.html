@@ -32,15 +32,15 @@
 
     <div id="controls">
       <div class="clock-row">
-        <span class="clock-label">模拟时间</span>
+        <span id="clockLabel" class="clock-label">本机时间</span>
         <span id="clock" class="clock">--:--</span>
-        <button id="nowBtn" class="mini">现在</button>
+        <button id="nowBtn" class="mini">回到现在</button>
       </div>
       <input id="timeCtrl" type="range" min="0" max="1439" value="0" step="1">
       <div class="btn-row">
-        <button id="playBtn" class="play">▶ 播放</button>
+        <button id="playBtn" class="play">⏸ 暂停</button>
       </div>
-      <div class="legend">● 列车　● 选中　— 省界　— 铁路</div>
+      <div class="legend">● 列车　● 选中　— 省/市/县界　— 铁路</div>
     </div>
   </div>
   <script src="js/rail.js"></script>

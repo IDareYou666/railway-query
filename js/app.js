@@ -11,6 +11,7 @@
   const resultEl = document.getElementById('result');
   const closeBtn = document.getElementById('closeBtn');
   const clockEl = document.getElementById('clock');
+  const clockLabelEl = document.getElementById('clockLabel');
   const timeCtrl = document.getElementById('timeCtrl');
   const nowBtn = document.getElementById('nowBtn');
   const playBtn = document.getElementById('playBtn');
@@ -21,9 +22,10 @@
   let dpr = 1, W = 0, H = 0;
   let selectedTrain = null; // 当前选中的车次索引
   let selectedIv = null;    // 选中车次当前所在区间
-  let simMinute = null;     // 手动指定的时间(分钟)，null=跟随真实时间
+  let simMinute = null;     // 手动指定的时间(分钟)，null=跟随本机时间
   let speed = 60;           // 播放速度：模拟分钟/真实秒
-  let playing = false;
+  let playing = false;      // 手动快进模式下的播放开关
+  let paused = false;       // 跟随本机时间模式下的暂停开关
   let lastFrame = 0;
   let needRedraw = true;
 
@@ -61,7 +63,8 @@
         fetch('data/boundaries.json').then(x => x.json())
       ]);
       rail = r; boundaries = b;
-      status(`已加载 ${rail.trains.length} 车次 · ${rail.stationNames.length} 站点`);
+      const d = new Date();
+      status(`已加载 ${rail.trains.length} 车次 · 本机时间 ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')} 实时播放`);
       resize();
       bindEvents();
       loop(performance.now());
@@ -128,19 +131,95 @@
     // 底图画在离屏 canvas
     bgCtx.fillStyle = css.getPropertyValue('--bg-map').trim() || '#0d1b2a';
     bgCtx.fillRect(0, 0, W, H);
-    bgCtx.lineWidth = 1;
-    bgCtx.strokeStyle = css.getPropertyValue('--line-boundary').trim() || '#3a4a5a';
-    for (const f of boundaries.province.features) drawGeom(f.geometry, bgCtx);
-    bgCtx.strokeStyle = css.getPropertyValue('--line-dash').trim() || '#5a6a7a';
+    const vp = viewport();
+
+    // 省级边界：始终显示
+    bgCtx.lineWidth = 1.1;
+    bgCtx.strokeStyle = css.getPropertyValue('--line-boundary').trim() || '#55738f';
+    for (const f of boundaries.province.features) drawGeom(f.geometry, bgCtx, vp);
+    // 市级边界：中等缩放显示
+    if (view.zoom >= 6.3) {
+      bgCtx.lineWidth = 0.8;
+      bgCtx.strokeStyle = css.getPropertyValue('--line-city').trim() || '#3d5871';
+      for (const f of boundaries.city.features) drawGeom(f.geometry, bgCtx, vp);
+    }
+    // 县级边界：较大缩放显示
+    if (view.zoom >= 7.8) {
+      bgCtx.lineWidth = 0.6;
+      bgCtx.strokeStyle = css.getPropertyValue('--line-county').trim() || '#2c4256';
+      for (const f of boundaries.county.features) drawGeom(f.geometry, bgCtx, vp);
+    }
+    // 九段线
+    bgCtx.strokeStyle = css.getPropertyValue('--line-dash').trim() || '#6b7f92';
     bgCtx.setLineDash([4, 3]);
-    for (const f of boundaries.boundary_line.features) drawGeom(f.geometry, bgCtx);
+    for (const f of boundaries.boundary_line.features) drawGeom(f.geometry, bgCtx, vp);
     bgCtx.setLineDash([]);
+
+    // 行政区名称：按缩放分级显示 省→市→县
+    drawLabels(vp, css);
   }
 
-  function drawGeom(geom, g) {
+  // 视口裁剪：判断几何包围盒是否可见（包围盒按经纬度估算）
+  function geomVisible(geom, vp) {
+    let minx = 2, miny = 2, maxx = -1, maxy = -1;
+    const scan = (p) => {
+      const [mx, my] = R.lonLatToMercator(p[0], p[1]);
+      if (mx < minx) minx = mx; if (mx > maxx) maxx = mx;
+      if (my < miny) miny = my; if (my > maxy) maxy = my;
+    };
+    const rec = (c) => {
+      if (typeof c[0] === 'number') scan(c);
+      else for (const x of c) rec(x);
+    };
+    rec(geom.coordinates);
+    return !(maxx < vp.x0 || minx > vp.x1 || maxy < vp.y0 || miny > vp.y1);
+  }
+
+  // 绘制行政区名称（带描边保证可读），按缩放选择层级并做防重叠
+  function drawLabels(vp, css) {
+    if (view.zoom < 5.2) return; // 全国视图太密，不显示
+    let feats, minZoom, font, color;
+    if (view.zoom < 6.3) {
+      feats = boundaries.province.features; font = 600; color = css.getPropertyValue('--label').trim() || '#cadcec';
+    } else if (view.zoom < 7.8) {
+      feats = boundaries.city.features; font = 600; color = css.getPropertyValue('--label').trim() || '#cadcec';
+    } else {
+      feats = boundaries.county.features; font = 500; color = css.getPropertyValue('--label').trim() || '#cadcec';
+    }
+    const size = view.zoom < 6.3 ? 13 : (view.zoom < 7.8 ? 12 : 11);
+    bgCtx.font = `${font} ${size}px -apple-system, "PingFang SC", sans-serif`;
+    bgCtx.textAlign = 'center';
+    bgCtx.textBaseline = 'middle';
+    bgCtx.lineWidth = 3;
+    bgCtx.strokeStyle = css.getPropertyValue('--label-halo').trim() || 'rgba(9,18,29,0.9)';
+    bgCtx.fillStyle = color;
+    const placed = [];
+    const minGap = size * 4;
+    for (const f of feats) {
+      const label = f.properties && f.properties.label;
+      const name = f.properties && f.properties.name;
+      if (!label || !name) continue;
+      const [mx, my] = R.lonLatToMercator(label[0], label[1]);
+      if (mx < vp.x0 || mx > vp.x1 || my < vp.y0 || my > vp.y1) continue;
+      const [x, y] = mercToScreen(mx, my);
+      if (x < 0 || y < 0 || x > W || y > H) continue;
+      // 防重叠：同屏名称太近则跳过
+      let overlap = false;
+      for (const p of placed) {
+        if (Math.abs(p[0] - x) < minGap && Math.abs(p[1] - y) < minGap * 0.6) { overlap = true; break; }
+      }
+      if (overlap) continue;
+      placed.push([x, y]);
+      bgCtx.strokeText(name, x, y);
+      bgCtx.fillText(name, x, y);
+    }
+  }
+
+  function drawGeom(geom, g, vp) {
     if (!geom) return;
+    if (vp && !geomVisible(geom, vp)) return;
     const drawRing = (ring) => {
-      if (!ring.length) return;
+      if (ring.length < 2) return;
       g.beginPath();
       for (let i = 0; i < ring.length; i++) {
         const [mx, my] = R.lonLatToMercator(ring[i][0], ring[i][1]);
@@ -202,7 +281,8 @@
   }
 
   function currentMinute() {
-    return simMinute == null ? R.beijingMinute() : simMinute;
+    // 默认跟随本机本地时间（连续分钟，列车逐秒平滑移动）
+    return simMinute == null ? R.localMinute() : simMinute;
   }
 
   function drawTrains() {
@@ -265,15 +345,17 @@
   }
 
   // ===== 主循环 =====
+  // 默认状态：simMinute==null 且 !paused → 跟随本机时间实时播放
+  // 手动状态：simMinute!=null → 定点或按 speed 快进
   function loop(now) {
     const dt = (now - lastFrame) / 1000;
     lastFrame = now;
     if (simMinute != null && playing) {
       simMinute = (simMinute + speed * dt / 60) % R.DAY;
-      needRedraw = true;
       updateClock();
-    } else if (simMinute == null) {
-      needRedraw = true; // 跟随真实时间
+      needRedraw = true;
+    } else if (simMinute == null && !paused) {
+      needRedraw = true; // 跟随本机时间，逐帧平滑
     }
     if (needRedraw) { draw(); needRedraw = false; }
     requestAnimationFrame(loop);
@@ -281,7 +363,13 @@
 
   function updateClock() {
     const m = currentMinute();
-    clockEl.textContent = R.fmtMinute(m);
+    // 跟随本机时间时显示到秒，体现实时校准；手动回放时显示到分
+    if (simMinute == null) {
+      const d = new Date();
+      clockEl.textContent = R.fmtMinute(m) + ':' + String(d.getSeconds()).padStart(2, '0');
+    } else {
+      clockEl.textContent = R.fmtMinute(m);
+    }
   }
 
   // ===== 交互 =====
@@ -293,16 +381,25 @@
       selectedTrain = null; resultEl.classList.add('hidden'); needRedraw = true;
     });
     nowBtn.addEventListener('click', () => {
-      simMinute = null; playing = false; updatePlayBtn(); syncTimeCtrl(); needRedraw = true;
+      // 回到本机时间实时跟随
+      simMinute = null; paused = false; playing = false;
+      updatePlayBtn(); syncTimeCtrl(); needRedraw = true;
     });
     playBtn.addEventListener('click', () => {
-      if (simMinute == null) simMinute = R.beijingMinute();
-      playing = !playing; updatePlayBtn(); needRedraw = true;
+      if (simMinute == null) {
+        // 跟随模式：暂停 / 恢复实时
+        paused = !paused;
+      } else {
+        // 手动模式：播放 / 暂停快进
+        playing = !playing;
+      }
+      updatePlayBtn(); needRedraw = true;
     });
     timeCtrl.addEventListener('input', () => {
-      simMinute = +timeCtrl.value; playing = false; updatePlayBtn();
-      updateClock(); needRedraw = true;
+      simMinute = +timeCtrl.value; playing = false; paused = true;
+      updatePlayBtn(); updateClock(); needRedraw = true;
     });
+    updatePlayBtn();
     syncTimeCtrl();
     setInterval(updateClock, 1000);
 
@@ -353,7 +450,15 @@
 
   function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
 
-  function updatePlayBtn() { playBtn.textContent = playing ? '⏸ 暂停' : '▶ 播放'; }
+  function updatePlayBtn() {
+    if (simMinute == null) {
+      playBtn.textContent = paused ? '▶ 继续' : '⏸ 暂停';
+      if (clockLabelEl) clockLabelEl.textContent = '本机时间';
+    } else {
+      playBtn.textContent = playing ? '⏸ 暂停' : '▶ 播放';
+      if (clockLabelEl) clockLabelEl.textContent = '回放时间';
+    }
+  }
 
   function syncTimeCtrl() {
     const m = currentMinute();

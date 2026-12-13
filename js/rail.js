@@ -202,15 +202,23 @@
   function beijingMinute() {
     return Math.floor(beijingSeconds() / 60);
   }
+  // 本机本地时间（连续分钟，含秒/毫秒）——用户所在时区即"本机时间"。
+  // 中国全境标准时间为 UTC+8，本机时间与铁路时刻表天然一致。
+  // 返回带小数的分钟，列车可逐秒平滑移动，而非每分钟跳一次。
+  function localMinute() {
+    const d = new Date();
+    const m = d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60 + d.getMilliseconds() / 60000;
+    return m % DAY;
+  }
   function fmtMinute(m) {
     if (m == null || m < 0) return '—';
-    const mm = ((m % DAY) + DAY) % DAY;
+    const mm = Math.floor(((m % DAY) + DAY) % DAY); // 先取整，兼容连续分钟
     return String(Math.floor(mm / 60)).padStart(2, '0') + ':' + String(mm % 60).padStart(2, '0');
   }
 
   global.Rail = {
     loadRail, parseBin, activeIntervals, trainIntervals, intervalPosition,
-    mercatorToLonLat, lonLatToMercator, beijingMinute, beijingSeconds, fmtMinute,
+    mercatorToLonLat, lonLatToMercator, beijingMinute, beijingSeconds, localMinute, fmtMinute,
     DAY
   };
 })(window);

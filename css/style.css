@@ -5,8 +5,12 @@
   --text: #e8f1f8;
   --muted: #9fb3c8;
   --accent: #4fd1c5;
-  --line-boundary: #46617a;
+  --line-boundary: #55738f;
+  --line-city: #3d5871;
+  --line-county: #2c4256;
   --line-dash: #6b7f92;
+  --label: #cadcec;
+  --label-halo: rgba(9, 18, 29, 0.9);
   --line-rail: #2f6d94;
   --line-selected: #f6ad55;
   --dot-station: #7fb3d5;

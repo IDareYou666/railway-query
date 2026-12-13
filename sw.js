@@ -1,5 +1,5 @@
 /* Service Worker —— 首次联网缓存全部资源，之后完全离线可用 */
-const CACHE = 'railway-v3';
+const CACHE = 'railway-v4';
 const ASSETS = [
   './', './index.html', './manifest.webmanifest', './icon-192.png',
   './css/style.css', './js/rail.js', './js/app.js',
