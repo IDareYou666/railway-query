@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#0d1b2a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="铁路车次">
+  <title>铁路车次查询</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div id="app">
+    <canvas id="map"></canvas>
+
+    <header id="topbar">
+      <div class="search-wrap">
+        <input id="search" type="text" placeholder="输入车次号，如 Z176" autocomplete="off" autocapitalize="characters" spellcheck="false">
+        <button id="searchBtn" aria-label="搜索">查</button>
+      </div>
+    </header>
+
+    <div id="status" class="status">正在初始化…</div>
+
+    <div id="result" class="result hidden">
+      <button id="closeBtn" class="close" aria-label="关闭">×</button>
+      <div id="resultBody"></div>
+    </div>
+
+    <div id="controls">
+      <div class="clock-row">
+        <span class="clock-label">模拟时间</span>
+        <span id="clock" class="clock">--:--</span>
+        <button id="nowBtn" class="mini">现在</button>
+      </div>
+      <input id="timeCtrl" type="range" min="0" max="1439" value="0" step="1">
+      <div class="btn-row">
+        <button id="playBtn" class="play">▶ 播放</button>
+      </div>
+      <div class="legend">● 列车　● 选中　— 省界　— 铁路</div>
+    </div>
+  </div>
+  <script src="js/rail.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

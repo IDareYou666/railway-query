@@ -1,0 +1,14 @@
+{
+  "name": "东风波铁路车次查询",
+  "short_name": "铁路车次",
+  "description": "输入车次号，地图上查看列车位置",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0d1b2a",
+  "theme_color": "#0d1b2a",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

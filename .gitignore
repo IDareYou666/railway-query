@@ -1,0 +1,6 @@
+node_modules/
+_dev/
+_unused_schedules/
+test_*.js
+test-*.png
+.DS_Store

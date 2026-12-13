@@ -1,0 +1,99 @@
+:root {
+  --bg-map: #0d1b2a;
+  --panel: rgba(16, 32, 48, 0.94);
+  --panel-border: rgba(120, 160, 190, 0.25);
+  --text: #e8f1f8;
+  --muted: #9fb3c8;
+  --accent: #4fd1c5;
+  --line-boundary: #46617a;
+  --line-dash: #6b7f92;
+  --line-rail: #2f6d94;
+  --line-selected: #f6ad55;
+  --dot-station: #7fb3d5;
+  --dot-train: #4fd1c5;
+  --dot-selected: #f56565;
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  background: var(--bg-map); color: var(--text);
+}
+#app { position: relative; width: 100vw; height: 100vh; height: 100dvh; }
+#map { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+
+#topbar {
+  position: absolute; top: 0; left: 0; right: 0;
+  padding: calc(env(safe-area-inset-top) + 10px) 12px 10px;
+  background: linear-gradient(to bottom, rgba(13,27,42,0.85), rgba(13,27,42,0));
+  pointer-events: none;
+}
+.search-wrap { display: flex; gap: 8px; pointer-events: auto; }
+#search {
+  flex: 1; height: 44px; padding: 0 14px; font-size: 16px;
+  background: var(--panel); color: var(--text);
+  border: 1px solid var(--panel-border); border-radius: 12px; outline: none;
+}
+#search::placeholder { color: var(--muted); }
+#search:focus { border-color: var(--accent); }
+#searchBtn {
+  width: 56px; height: 44px; font-size: 16px; font-weight: 600;
+  background: var(--accent); color: #08201c; border: none; border-radius: 12px;
+}
+
+.status {
+  position: absolute; top: calc(env(safe-area-inset-top) + 66px); left: 12px;
+  font-size: 12px; color: var(--muted);
+  background: rgba(13,27,42,0.7); padding: 4px 8px; border-radius: 8px;
+  pointer-events: none;
+}
+
+.result {
+  position: absolute; top: calc(env(safe-area-inset-top) + 92px); left: 12px; right: 12px;
+  max-height: 46vh; overflow-y: auto;
+  background: var(--panel); border: 1px solid var(--panel-border);
+  border-radius: 14px; padding: 14px 16px; backdrop-filter: blur(8px);
+}
+.result.hidden { display: none; }
+.close {
+  position: absolute; top: 8px; right: 10px; width: 30px; height: 30px;
+  background: transparent; color: var(--muted); border: none; font-size: 24px; line-height: 1;
+}
+.res-head { font-size: 20px; font-weight: 600; margin-bottom: 6px; }
+.res-status { font-size: 15px; margin: 6px 0; color: var(--text); }
+.res-status b { color: var(--accent); }
+.res-sub { font-size: 12px; color: var(--muted); line-height: 1.6; }
+.res-timeline { margin-top: 10px; border-top: 1px solid var(--panel-border); padding-top: 8px; }
+.res-row {
+  display: flex; gap: 12px; font-size: 13px; padding: 4px 0; color: var(--muted);
+}
+.res-row span:first-child { font-variant-numeric: tabular-nums; min-width: 42px; }
+.res-row.active { color: var(--accent); font-weight: 600; }
+
+#controls {
+  position: absolute; left: 12px; right: 12px;
+  bottom: calc(env(safe-area-inset-bottom) + 12px);
+  background: var(--panel); border: 1px solid var(--panel-border);
+  border-radius: 14px; padding: 12px 14px; backdrop-filter: blur(8px);
+}
+.clock-row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.clock-label { font-size: 12px; color: var(--muted); }
+.clock { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--accent); }
+.mini {
+  margin-left: auto; padding: 4px 12px; font-size: 13px;
+  background: rgba(79,209,197,0.15); color: var(--accent);
+  border: 1px solid var(--panel-border); border-radius: 8px;
+}
+#timeCtrl { width: 100%; accent-color: var(--accent); }
+.btn-row { margin-top: 6px; }
+.play {
+  width: 100%; height: 38px; font-size: 15px; font-weight: 600;
+  background: rgba(79,209,197,0.15); color: var(--accent);
+  border: 1px solid var(--accent); border-radius: 10px;
+}
+.legend { margin-top: 8px; font-size: 11px; color: var(--muted); text-align: center; }
+
+@media (min-width: 600px) {
+  #topbar, #controls, .result { max-width: 560px; margin-left: auto; margin-right: auto; left: 0; right: 0; }
+}
