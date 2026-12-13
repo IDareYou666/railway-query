@@ -1,21 +1,29 @@
 :root {
-  --bg-map: #0d1b2a;
-  --panel: rgba(16, 32, 48, 0.94);
-  --panel-border: rgba(120, 160, 190, 0.25);
-  --text: #e8f1f8;
-  --muted: #9fb3c8;
-  --accent: #4fd1c5;
-  --line-boundary: #55738f;
-  --line-city: #3d5871;
-  --line-county: #2c4256;
+  /* 浅色地图主题（对齐原站视觉） */
+  --bg-map: #eef1f3;
+  --panel: rgba(255, 255, 255, 0.96);
+  --panel-border: rgba(30, 50, 70, 0.15);
+  --text: #1b2838;
+  --muted: #6a7c8c;
+  --accent: #21618c;
+  --line-boundary: #7d8f9e;
+  --line-city: #9aa9b5;
+  --line-county: #b0bcc6;
   --line-dash: #6b7f92;
-  --label: #cadcec;
-  --label-halo: rgba(9, 18, 29, 0.9);
-  --line-rail: #2f6d94;
-  --line-selected: #f6ad55;
-  --dot-station: #7fb3d5;
-  --dot-train: #4fd1c5;
-  --dot-selected: #f56565;
+  --label: #3d4d5c;
+  --label-halo: rgba(255, 255, 255, 0.92);
+  /* 线路分级配色（原站风格） */
+  --rail-high: #c0392b;     /* 高速铁路 红 */
+  --rail-fast: #d35400;     /* 快速/城际铁路 橙棕 */
+  --rail-normal: #34495e;   /* 普通铁路 深灰 */
+  --line-selected: #e01563; /* 选中车次轨迹 亮品红（与铁路配色区分） */
+  /* 车站分级配色（原站风格） */
+  --st-hub: #922b21;        /* 铁路枢纽 深红 */
+  --st-major: #2874a6;      /* 主要车站 深蓝 */
+  --st-region: #1e8449;     /* 区域车站 绿 */
+  --st-small: #7f8c8d;      /* 小型车站 灰 */
+  --dot-train: #0e7c86;     /* 列车点 深青 */
+  --dot-selected: #e01563;  /* 选中车 亮品红 */
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -30,10 +38,25 @@ body {
 #topbar {
   position: absolute; top: 0; left: 0; right: 0;
   padding: calc(env(safe-area-inset-top) + 10px) 12px 10px;
-  background: linear-gradient(to bottom, rgba(13,27,42,0.85), rgba(13,27,42,0));
+  background: linear-gradient(to bottom, rgba(238,241,243,0.9), rgba(238,241,243,0));
   pointer-events: none;
 }
 .search-wrap { display: flex; gap: 8px; pointer-events: auto; }
+/* 搜索历史标签行 */
+.history-bar {
+  display: flex; gap: 6px; margin-top: 7px; pointer-events: auto;
+  overflow-x: auto; -webkit-overflow-scrolling: touch;
+  padding-bottom: 2px; scrollbar-width: none;
+}
+.history-bar::-webkit-scrollbar { display: none; }
+.history-bar.hidden { display: none; }
+.history-chip {
+  flex: none; padding: 4px 11px; font-size: 12px; font-weight: 600;
+  background: rgba(255,255,255,0.92); color: var(--accent);
+  border: 1px solid var(--panel-border); border-radius: 14px;
+  white-space: nowrap;
+}
+.history-chip:active { background: rgba(33,97,140,0.12); }
 #search {
   flex: 1; height: 44px; padding: 0 14px; font-size: 16px;
   background: var(--panel); color: var(--text);
@@ -43,30 +66,48 @@ body {
 #search:focus { border-color: var(--accent); }
 #searchBtn {
   width: 56px; height: 44px; font-size: 16px; font-weight: 600;
-  background: var(--accent); color: #08201c; border: none; border-radius: 12px;
+  background: var(--accent); color: #fff; border: none; border-radius: 12px;
 }
 
 .status {
-  position: absolute; top: calc(env(safe-area-inset-top) + 66px); left: 12px;
-  font-size: 12px; color: var(--muted);
-  background: rgba(13,27,42,0.7); padding: 4px 8px; border-radius: 8px;
-  pointer-events: none;
+  position: absolute; top: calc(env(safe-area-inset-top) + 108px); left: 12px;
+  font-size: 11px; color: var(--muted);
+  background: rgba(255,255,255,0.8); padding: 3px 7px; border-radius: 8px;
+  pointer-events: none; z-index: 2;
 }
 
 .result {
-  position: absolute; top: calc(env(safe-area-inset-top) + 92px); left: 12px; right: 12px;
-  max-height: 46vh; overflow-y: auto;
+  position: absolute; top: calc(env(safe-area-inset-top) + 92px); left: 12px;
+  width: min(300px, calc(100vw - 24px));
+  max-height: 44vh; overflow-y: auto;
   background: var(--panel); border: 1px solid var(--panel-border);
   border-radius: 14px; padding: 14px 16px; backdrop-filter: blur(8px);
+  z-index: 5;
 }
 .result.hidden { display: none; }
+/* 版权说明：右下角小字，致敬原站 */
+#credit {
+  position: absolute; right: 10px; bottom: calc(env(safe-area-inset-bottom) + 82px);
+  font-size: 10px; line-height: 1.5; color: var(--muted);
+  text-align: right; pointer-events: none; z-index: 2;
+  opacity: 0.75; max-width: 46vw;
+}
+#credit b { font-weight: 500; }
 .close {
   position: absolute; top: 8px; right: 10px; width: 30px; height: 30px;
   background: transparent; color: var(--muted); border: none; font-size: 24px; line-height: 1;
 }
-.res-head { font-size: 20px; font-weight: 600; margin-bottom: 6px; }
+.res-head { font-size: 20px; font-weight: 600; margin-bottom: 6px; display: flex; align-items: center; gap: 8px; }
+.train-dot { width: 12px; height: 12px; border-radius: 50%; flex: none; border: 1.5px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.12); }
 .res-status { font-size: 15px; margin: 6px 0; color: var(--text); }
 .res-status b { color: var(--accent); }
+/* 列车状态徽章（原站规则） */
+.train-status { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 8px; font-size: 11px; font-weight: 500; vertical-align: middle; }
+.st-waiting { background: rgba(90,105,120,.14); color: #5a6978; }
+.st-checkingIn { background: rgba(211,84,0,.14); color: #c05a00; }
+.st-checkInClosed { background: rgba(192,57,43,.14); color: #b03a2e; }
+.st-departed { background: rgba(30,132,73,.14); color: #1e8449; }
+.st-terminal { background: rgba(90,105,120,.14); color: #5a6978; }
 .res-sub { font-size: 12px; color: var(--muted); line-height: 1.6; }
 .res-timeline { margin-top: 10px; border-top: 1px solid var(--panel-border); padding-top: 8px; }
 .res-row {
@@ -81,23 +122,74 @@ body {
   background: var(--panel); border: 1px solid var(--panel-border);
   border-radius: 14px; padding: 12px 14px; backdrop-filter: blur(8px);
 }
-.clock-row { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.clock-row { display: flex; align-items: center; justify-content: center; gap: 10px; }
 .clock-label { font-size: 12px; color: var(--muted); }
 .clock { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--accent); }
 .mini {
   margin-left: auto; padding: 4px 12px; font-size: 13px;
-  background: rgba(79,209,197,0.15); color: var(--accent);
+  background: rgba(33,97,140,0.1); color: var(--accent);
   border: 1px solid var(--panel-border); border-radius: 8px;
 }
 #timeCtrl { width: 100%; accent-color: var(--accent); }
 .btn-row { margin-top: 6px; }
 .play {
   width: 100%; height: 38px; font-size: 15px; font-weight: 600;
-  background: rgba(79,209,197,0.15); color: var(--accent);
+  background: rgba(33,97,140,0.1); color: var(--accent);
   border: 1px solid var(--accent); border-radius: 10px;
 }
-.legend { margin-top: 8px; font-size: 11px; color: var(--muted); text-align: center; }
+/* ===== 图例卡（原站风格） ===== */
+.legend-card {
+  position: absolute; right: 12px; top: calc(env(safe-area-inset-top) + 110px);
+  width: 202px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(30, 50, 70, 0.12);
+  border-radius: 16px;
+  box-shadow: 0 6px 20px rgba(30, 50, 70, 0.15);
+  backdrop-filter: blur(8px);
+  overflow: hidden;
+  color: #1b2838;
+}
+.legend-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 12px 13px 10px;
+  cursor: pointer;
+  user-select: none;
+}
+.legend-train { color: #2c3e50; display: flex; flex: none; }
+.legend-title { font-size: 15px; font-weight: 700; letter-spacing: 0.3px; flex: 1; }
+.legend-arrow { font-size: 18px; color: #7a8896; transition: transform 0.2s; line-height: 1; }
+.legend-card.collapsed .legend-arrow { transform: rotate(-90deg); }
+.legend-card.collapsed .legend-body { display: none; }
+.legend-body { padding: 0 13px 12px; max-height: 52vh; overflow-y: auto; }
+.legend-sub {
+  font-size: 13px; font-weight: 700; color: #2c3e50;
+  padding: 8px 0 6px;
+  border-top: 1px solid rgba(30, 50, 70, 0.1);
+}
+.legend-section { display: flex; flex-direction: column; gap: 7px; padding: 2px 0; }
+.legend-item {
+  display: flex; align-items: center; gap: 10px;
+  font-size: 12.5px; color: #34495e;
+}
+/* 铁路符号：SVG 铁轨线 + 白色枕木，线宽体现等级（粗高铁/中快铁/细普速） */
+.rail-swatch { width: 36px; height: 12px; flex: none; display: inline-flex; }
+.rail-swatch svg { width: 36px; height: 12px; overflow: visible; }
+.s-high { color: #c32b42; }
+.s-fast { color: #ca671e; }
+.s-normal { color: #25272b; }
+.s-connector { color: #4a4f55; }
+.s-tunnel { color: #25272b; }
+/* 车站圆点 */
+.dot-swatch { width: 11px; height: 11px; border-radius: 50%; flex: none; margin: 0 9.5px; }
+.d-hub { background: #ab345a; width: 13px; height: 13px; margin: 0 8.5px; }
+.d-major { background: #284e7f; }
+.d-region { background: #1e746a; }
+.d-small { background: #526577; }
+.d-freight { background: #735781; }
+.legend-divider { height: 1px; background: rgba(30, 50, 70, 0.1); margin: 8px 0 4px; }
 
 @media (min-width: 600px) {
-  #topbar, #controls, .result { max-width: 560px; margin-left: auto; margin-right: auto; left: 0; right: 0; }
+  #topbar, #controls { max-width: 560px; margin-left: auto; margin-right: auto; left: 0; right: 0; }
+  .result { left: 12px; right: auto; margin-left: 0; }
+  #credit { bottom: calc(env(safe-area-inset-bottom) + 10px); opacity: 0.6; }
 }

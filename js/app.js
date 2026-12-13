@@ -8,24 +8,24 @@
   const statusEl = document.getElementById('status');
   const searchInput = document.getElementById('search');
   const searchBtn = document.getElementById('searchBtn');
+  const historyBar = document.getElementById('historyBar');
+  const HISTORY_KEY = 'railway-search-history';
+  const HISTORY_MAX = 6;
   const resultEl = document.getElementById('result');
   const closeBtn = document.getElementById('closeBtn');
   const clockEl = document.getElementById('clock');
-  const clockLabelEl = document.getElementById('clockLabel');
-  const timeCtrl = document.getElementById('timeCtrl');
-  const nowBtn = document.getElementById('nowBtn');
-  const playBtn = document.getElementById('playBtn');
+  const legendCard = document.getElementById('legendCard');
+  const legendToggle = document.getElementById('legendToggle');
 
   let rail = null;          // 解析后的铁路数据
   let boundaries = null;    // 行政边界 GeoJSON
+  let tileSource = null;    // 分类瓦片数据源
+  let loadedZoom = -1;      // 已加载的瓦片层级
   let view = { cx: 0.79, cy: 0.39, zoom: 5.2 }; // 视图中心(mercator)+缩放
   let dpr = 1, W = 0, H = 0;
   let selectedTrain = null; // 当前选中的车次索引
   let selectedIv = null;    // 选中车次当前所在区间
-  let simMinute = null;     // 手动指定的时间(分钟)，null=跟随本机时间
-  let speed = 60;           // 播放速度：模拟分钟/真实秒
-  let playing = false;      // 手动快进模式下的播放开关
-  let paused = false;       // 跟随本机时间模式下的暂停开关
+  let followTrain = false;  // 是否让地图持续跟踪选中列车
   let lastFrame = 0;
   let needRedraw = true;
 
@@ -54,20 +54,47 @@
     ];
   }
 
+  // 确保指定 zoom 的瓦片已加载；加载完触发底图重绘
+  function ensureZoom(z) {
+    z = Math.max(0, Math.min(11, z));
+    if (!tileSource || tileSource.cache.has(z)) { loadedZoom = z; bgDirty = true; return; }
+    tileSource.loadZoom(z).then(() => {
+      loadedZoom = z; bgDirty = true; needRedraw = true;
+    }).catch(() => { /* 该层级尚未打包，用已有层级 overzoom 显示 */ });
+  }
+
   // ===== 初始化 =====
   async function init() {
     try {
       status('正在加载铁路数据…');
+      // 边界用 gzip 版本（12.6MB→3.8MB，加载快），失败回退原始
+      const loadBoundaries = async () => {
+        try {
+          const resp = await fetch('data/boundaries.json.gz');
+          if (!resp.ok) throw new Error('no gz');
+          const gzBuf = await resp.arrayBuffer();
+          const txt = await new Response(
+            new Blob([gzBuf]).stream().pipeThrough(new DecompressionStream('gzip'))
+          ).text();
+          return JSON.parse(txt);
+        } catch (e) {
+          return await fetch('data/boundaries.json').then(x => x.json());
+        }
+      };
       const [r, b] = await Promise.all([
         R.loadRail('data/train-simulation-v1.bin.gz'),
-        fetch('data/boundaries.json').then(x => x.json())
+        loadBoundaries()
       ]);
       rail = r; boundaries = b;
       const d = new Date();
-      status(`已加载 ${rail.trains.length} 车次 · 本机时间 ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')} 实时播放`);
+      status(`已加载 ${rail.trains.length} 车次 · 当前时间 ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')} 实时播放`);
       resize();
       bindEvents();
+      renderHistory();
       loop(performance.now());
+      // 加载分类瓦片（初始层级），加载完触发重绘
+      tileSource = new window.TileSource();
+      ensureZoom(Math.round(view.zoom + 1));
       // 缓存完成后注册 service worker
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.register('sw.js').catch(() => {});
@@ -115,13 +142,17 @@
     // 底图（边界+铁路+站点）只在视图变化时重画到离屏 canvas
     if (bgDirty) {
       drawBoundaries();
-      drawRailways();
-      drawStations();
+      // 有分类瓦片用瓦片渲染真实分类；否则回退到 bin 推断线路
+      if (tileSource && loadedZoom >= 0) {
+        const res = tileSource.render(bgCtx, view, W, H, mercToScreen);
+        if (!res.ready) { drawRailways(); drawStations(); }
+      } else {
+        drawRailways(); drawStations();
+      }
       bgDirty = false;
     }
-    // 每帧把缓存底图贴上，再画动态列车层
+    // 每帧把缓存底图贴上；列车层只画搜索选中的车，不显示未搜索的全部列车
     ctx.drawImage(bgCanvas, 0, 0, W, H);
-    drawTrains();
     if (selectedTrain != null) drawSelection();
   }
 
@@ -134,18 +165,18 @@
     const vp = viewport();
 
     // 省级边界：始终显示
-    bgCtx.lineWidth = 1.1;
+    bgCtx.lineWidth = 1.4;
     bgCtx.strokeStyle = css.getPropertyValue('--line-boundary').trim() || '#55738f';
     for (const f of boundaries.province.features) drawGeom(f.geometry, bgCtx, vp);
     // 市级边界：中等缩放显示
     if (view.zoom >= 6.3) {
-      bgCtx.lineWidth = 0.8;
+      bgCtx.lineWidth = 1.1;
       bgCtx.strokeStyle = css.getPropertyValue('--line-city').trim() || '#3d5871';
       for (const f of boundaries.city.features) drawGeom(f.geometry, bgCtx, vp);
     }
     // 县级边界：较大缩放显示
     if (view.zoom >= 7.8) {
-      bgCtx.lineWidth = 0.6;
+      bgCtx.lineWidth = 0.9;
       bgCtx.strokeStyle = css.getPropertyValue('--line-county').trim() || '#2c4256';
       for (const f of boundaries.county.features) drawGeom(f.geometry, bgCtx, vp);
     }
@@ -178,15 +209,16 @@
   // 绘制行政区名称（带描边保证可读），按缩放选择层级并做防重叠
   function drawLabels(vp, css) {
     if (view.zoom < 5.2) return; // 全国视图太密，不显示
-    let feats, minZoom, font, color;
+    let feats, font, color;
     if (view.zoom < 6.3) {
-      feats = boundaries.province.features; font = 600; color = css.getPropertyValue('--label').trim() || '#cadcec';
+      feats = boundaries.province.features; font = 500; color = css.getPropertyValue('--label').trim() || '#3d4d5c';
     } else if (view.zoom < 7.8) {
-      feats = boundaries.city.features; font = 600; color = css.getPropertyValue('--label').trim() || '#cadcec';
+      // 站名已开始密集出现：行政区名淡化为背景参考，不抢站名视觉
+      feats = boundaries.city.features; font = 400; color = '#9aa9b5';
     } else {
-      feats = boundaries.county.features; font = 500; color = css.getPropertyValue('--label').trim() || '#cadcec';
+      feats = boundaries.county.features; font = 400; color = '#b3bec8';
     }
-    const size = view.zoom < 6.3 ? 13 : (view.zoom < 7.8 ? 12 : 11);
+    const size = view.zoom < 6.3 ? 12 : (view.zoom < 7.8 ? 11 : 10);
     bgCtx.font = `${font} ${size}px -apple-system, "PingFang SC", sans-serif`;
     bgCtx.textAlign = 'center';
     bgCtx.textBaseline = 'middle';
@@ -194,7 +226,7 @@
     bgCtx.strokeStyle = css.getPropertyValue('--label-halo').trim() || 'rgba(9,18,29,0.9)';
     bgCtx.fillStyle = color;
     const placed = [];
-    const minGap = size * 4;
+    const minGap = size * 3;
     for (const f of feats) {
       const label = f.properties && f.properties.label;
       const name = f.properties && f.properties.name;
@@ -237,67 +269,72 @@
 
   function drawRailways() {
     const css = getComputedStyle(document.body);
-    bgCtx.strokeStyle = css.getPropertyValue('--line-rail').trim() || '#2f5d7c';
-    bgCtx.lineWidth = Math.max(0.6, Math.min(2, (view.zoom - 4) * 0.7));
-    const V = rail.vertices, P = rail.paths, PTS = rail.points, B = rail.pathBounds;
+    // 三等级分组：0普速 1快铁城际 2高铁；按等级配色，高铁最粗在上层
+    const colors = [
+      css.getPropertyValue('--rail-normal').trim() || '#34495e',
+      css.getPropertyValue('--rail-fast').trim() || '#d35400',
+      css.getPropertyValue('--rail-high').trim() || '#c0392b'
+    ];
+    const baseW = Math.max(0.7, Math.min(2.2, (view.zoom - 4) * 0.7));
+    const widths = [baseW, baseW * 1.25, baseW * 1.55];
+    const V = rail.vertices, P = rail.paths, PTS = rail.points, B = rail.pathBounds, G = rail.pathGrade;
     const vp = viewport();
     // 低缩放时每个屏幕像素对应很多点，抽点以免画 99 万个点
     const step = view.zoom < 6 ? 3 : (view.zoom < 8 ? 2 : 1);
-    bgCtx.beginPath();
-    let drawn = 0;
+    const groups = [new Path2D(), new Path2D(), new Path2D()];
     for (let p = 0; p < P.length - 1; p++) {
       const o = p * 4;
-      // 视口裁剪：整条线路不在屏幕内就跳过
       if (B[o + 2] < vp.x0 || B[o] > vp.x1 || B[o + 3] < vp.y0 || B[o + 1] > vp.y1) continue;
       const s = P[p], e = P[p + 1];
       if (e - s < 2) continue;
+      const gp = groups[G[p]] || groups[0];
       let prev = null;
       for (let c = s; c < e; c += step) {
         const vi = PTS[c] * 2;
         const x = W / 2 + (V[vi] - view.cx) * scale();
         const y = H / 2 + (V[vi + 1] - view.cy) * scale();
-        if (prev) { bgCtx.moveTo(prev[0], prev[1]); bgCtx.lineTo(x, y); }
+        if (prev) { gp.moveTo(prev[0], prev[1]); gp.lineTo(x, y); }
         prev = [x, y];
-        drawn++;
       }
     }
-    bgCtx.stroke();
+    bgCtx.lineCap = 'round';
+    for (let g = 0; g < 3; g++) {
+      bgCtx.strokeStyle = colors[g];
+      bgCtx.lineWidth = widths[g];
+      bgCtx.stroke(groups[g]);
+    }
   }
 
   function drawStations() {
     if (view.zoom < 6.5) return; // 低缩放不画站点，避免杂乱
     const css = getComputedStyle(document.body);
-    bgCtx.fillStyle = css.getPropertyValue('--dot-station').trim() || '#7fb3d5';
-    const S = rail.stations;
-    const r = Math.max(0.8, (view.zoom - 6) * 0.6);
+    // 四级车站：0小型 1区域 2主要 3枢纽；从小到大、灰→绿→蓝→红，枢纽最后画在上层
+    const colors = [
+      css.getPropertyValue('--st-small').trim() || '#7f8c8d',
+      css.getPropertyValue('--st-region').trim() || '#1e8449',
+      css.getPropertyValue('--st-major').trim() || '#2874a6',
+      css.getPropertyValue('--st-hub').trim() || '#922b21'
+    ];
+    const S = rail.stations, SG = rail.stationGrade;
+    const baseR = Math.max(0.9, (view.zoom - 6) * 0.6);
+    const radii = [baseR * 0.85, baseR * 1.15, baseR * 1.5, baseR * 1.9];
     const vp = viewport();
-    for (let i = 0; i < S.length; i++) {
-      const mx = S[i * 2], my = S[i * 2 + 1];
-      if (mx < vp.x0 || mx > vp.x1 || my < vp.y0 || my > vp.y1) continue;
-      const x = W / 2 + (mx - view.cx) * scale();
-      const y = H / 2 + (my - view.cy) * scale();
-      bgCtx.beginPath(); bgCtx.arc(x, y, r, 0, 6.283); bgCtx.fill();
+    for (let g = 0; g < 4; g++) {
+      bgCtx.fillStyle = colors[g];
+      const r = radii[g];
+      for (let i = 0; i < S.length; i++) {
+        if (SG[i] !== g) continue;
+        const mx = S[i * 2], my = S[i * 2 + 1];
+        if (mx < vp.x0 || mx > vp.x1 || my < vp.y0 || my > vp.y1) continue;
+        const x = W / 2 + (mx - view.cx) * scale();
+        const y = H / 2 + (my - view.cy) * scale();
+        bgCtx.beginPath(); bgCtx.arc(x, y, r, 0, 6.283); bgCtx.fill();
+      }
     }
   }
 
   function currentMinute() {
-    // 默认跟随本机本地时间（连续分钟，列车逐秒平滑移动）
-    return simMinute == null ? R.localMinute() : simMinute;
-  }
-
-  function drawTrains() {
-    const minute = currentMinute();
-    const active = R.activeIntervals(rail, minute);
-    const pos = new Float32Array(3);
-    const css = getComputedStyle(document.body);
-    ctx.fillStyle = css.getPropertyValue('--dot-train').trim() || '#4fd1c5';
-    for (const o of active) {
-      if (!R.intervalPosition(rail, o, minute, pos)) continue;
-      const [x, y] = mercToScreen(pos[0], pos[1]);
-      if (x < -20 || y < -20 || x > W + 20 || y > H + 20) continue;
-      const rr = view.zoom >= 7 ? 3.2 : 2.4;
-      ctx.beginPath(); ctx.arc(x, y, rr, 0, 6.283); ctx.fill();
-    }
+    return R.localMinute(); // 跟随本机本地时间（连续分钟，列车逐秒平滑移动）
   }
 
   function drawSelection() {
@@ -312,9 +349,11 @@
       if (elapsed < dur && R.intervalPosition(rail, o, minute, pos)) { found = o; break; }
     }
     selectedIv = found;
+    // 车次类型配色（原站规则 G蓝/D紫/C青绿/V粉/Z青…）
+    const trainName = rail.trains[selectedTrain] || '';
+    const trainColor = R.trainColor(trainName);
     // 画整条车次轨迹（高亮）
-    const css = getComputedStyle(document.body);
-    ctx.strokeStyle = css.getPropertyValue('--line-selected').trim() || '#f6ad55';
+    ctx.strokeStyle = trainColor;
     ctx.lineWidth = 2.5;
     ctx.beginPath();
     let any = false;
@@ -334,78 +373,62 @@
     }
     if (any) ctx.stroke();
 
-    // 高亮列车当前位置
+    // 高亮列车当前位置 + 车次号标注
     if (found != null) {
       R.intervalPosition(rail, found, minute, pos);
       const [x, y] = mercToScreen(pos[0], pos[1]);
-      ctx.fillStyle = css.getPropertyValue('--dot-selected').trim() || '#f56565';
+      ctx.fillStyle = trainColor;
       ctx.beginPath(); ctx.arc(x, y, 6, 0, 6.283); ctx.fill();
       ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke();
+      // 车次号标签（白底 + 车次类型色文字）
+      const label = trainName;
+      ctx.font = '600 13px -apple-system, "PingFang SC", sans-serif';
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      const tx = x + 9, ty = y - 10;
+      const tw = ctx.measureText(label).width;
+      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      ctx.fillRect(tx - 2, ty - 8, tw + 4, 16);
+      ctx.fillStyle = trainColor;
+      ctx.fillText(label, tx, ty);
     }
   }
 
   // ===== 主循环 =====
-  // 默认状态：simMinute==null 且 !paused → 跟随本机时间实时播放
-  // 手动状态：simMinute!=null → 定点或按 speed 快进
   function loop(now) {
-    const dt = (now - lastFrame) / 1000;
     lastFrame = now;
-    if (simMinute != null && playing) {
-      simMinute = (simMinute + speed * dt / 60) % R.DAY;
-      updateClock();
-      needRedraw = true;
-    } else if (simMinute == null && !paused) {
-      needRedraw = true; // 跟随本机时间，逐帧平滑
+    needRedraw = true; // 跟随本机时间，逐帧平滑
+    trackSelectedTrain(); // 镜头持续跟随选中列车
+    // 缩放跨层级时加载对应分类瓦片
+    if (tileSource) {
+      const wantZ = Math.max(0, Math.min(11, Math.round(view.zoom + 1)));
+      if (wantZ !== loadedZoom && !tileSource.cache.has(wantZ) && !tileSource.failed.has(wantZ)) ensureZoom(wantZ);
+      else if (wantZ !== loadedZoom && tileSource.cache.has(wantZ)) { loadedZoom = wantZ; bgDirty = true; }
     }
     if (needRedraw) { draw(); needRedraw = false; }
     requestAnimationFrame(loop);
   }
 
   function updateClock() {
-    const m = currentMinute();
-    // 跟随本机时间时显示到秒，体现实时校准；手动回放时显示到分
-    if (simMinute == null) {
-      const d = new Date();
-      clockEl.textContent = R.fmtMinute(m) + ':' + String(d.getSeconds()).padStart(2, '0');
-    } else {
-      clockEl.textContent = R.fmtMinute(m);
-    }
+    const d = new Date();
+    clockEl.textContent = R.fmtMinute(currentMinute()) + ':' + String(d.getSeconds()).padStart(2, '0');
   }
 
   // ===== 交互 =====
   function bindEvents() {
     window.addEventListener('resize', resize);
+    legendToggle.addEventListener('click', () => legendCard.classList.toggle('collapsed'));
     searchBtn.addEventListener('click', doSearch);
     searchInput.addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });
     closeBtn.addEventListener('click', () => {
-      selectedTrain = null; resultEl.classList.add('hidden'); needRedraw = true;
+      selectedTrain = null; followTrain = false; resultEl.classList.add('hidden'); needRedraw = true;
     });
-    nowBtn.addEventListener('click', () => {
-      // 回到本机时间实时跟随
-      simMinute = null; paused = false; playing = false;
-      updatePlayBtn(); syncTimeCtrl(); needRedraw = true;
-    });
-    playBtn.addEventListener('click', () => {
-      if (simMinute == null) {
-        // 跟随模式：暂停 / 恢复实时
-        paused = !paused;
-      } else {
-        // 手动模式：播放 / 暂停快进
-        playing = !playing;
-      }
-      updatePlayBtn(); needRedraw = true;
-    });
-    timeCtrl.addEventListener('input', () => {
-      simMinute = +timeCtrl.value; playing = false; paused = true;
-      updatePlayBtn(); updateClock(); needRedraw = true;
-    });
-    updatePlayBtn();
-    syncTimeCtrl();
     setInterval(updateClock, 1000);
 
     // 地图拖拽 / 缩放
     let dragging = false, lastX = 0, lastY = 0;
     canvas.addEventListener('pointerdown', e => {
+      // 点地图收起结果卡（不挡视线），但保留车次跟踪显示
+      if (!resultEl.classList.contains('hidden')) resultEl.classList.add('hidden');
       dragging = true; lastX = e.clientX; lastY = e.clientY;
       canvas.setPointerCapture(e.pointerId);
     });
@@ -424,7 +447,7 @@
     canvas.addEventListener('wheel', e => {
       e.preventDefault();
       const [mx, my] = screenToMerc(e.clientX, e.clientY);
-      view.zoom = clamp(view.zoom - e.deltaY * 0.002, 4.5, 12);
+      view.zoom = clamp(view.zoom - e.deltaY * 0.002, 4.5, 16);
       const [nx, ny] = screenToMerc(e.clientX, e.clientY);
       view.cx += mx - nx; view.cy += my - ny;
       view.cx = clamp(view.cx, BOUNDS.x0, BOUNDS.x1);
@@ -442,7 +465,7 @@
       if (e.touches.length === 2 && pinchDist) {
         e.preventDefault();
         const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-        view.zoom = clamp(view.zoom + Math.log2(d / pinchDist), 4.5, 12);
+        view.zoom = clamp(view.zoom + Math.log2(d / pinchDist), 4.5, 16);
         pinchDist = d; bgDirty = true; needRedraw = true;
       }
     }, { passive: false });
@@ -450,21 +473,35 @@
 
   function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
 
-  function updatePlayBtn() {
-    if (simMinute == null) {
-      playBtn.textContent = paused ? '▶ 继续' : '⏸ 暂停';
-      if (clockLabelEl) clockLabelEl.textContent = '本机时间';
-    } else {
-      playBtn.textContent = playing ? '⏸ 暂停' : '▶ 播放';
-      if (clockLabelEl) clockLabelEl.textContent = '回放时间';
-    }
+  // ===== 搜索历史（localStorage，最多 HISTORY_MAX 条）=====
+  function getHistory() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+      return Array.isArray(arr) ? arr.filter(x => typeof x === 'string').slice(0, HISTORY_MAX) : [];
+    } catch (e) { return []; }
   }
-
-  function syncTimeCtrl() {
-    const m = currentMinute();
-    timeCtrl.value = Math.floor(m);
-    timeCtrl.max = R.DAY - 1;
-    updateClock();
+  function addHistory(train) {
+    let arr = getHistory().filter(x => x !== train); // 去重
+    arr.unshift(train);                              // 最近的排最前
+    arr = arr.slice(0, HISTORY_MAX);
+    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(arr)); } catch (e) {}
+    renderHistory();
+  }
+  function renderHistory() {
+    const arr = getHistory();
+    historyBar.innerHTML = '';
+    if (!arr.length) { historyBar.classList.add('hidden'); return; }
+    historyBar.classList.remove('hidden');
+    for (const t of arr) {
+      const chip = document.createElement('button');
+      chip.className = 'history-chip';
+      chip.textContent = t;
+      chip.addEventListener('click', () => {
+        searchInput.value = t;
+        doSearch();
+      });
+      historyBar.appendChild(chip);
+    }
   }
 
   function doSearch() {
@@ -475,32 +512,79 @@
     let idx = rail.trains.indexOf(q);
     if (idx < 0) idx = rail.trains.findIndex(t => t.startsWith(q));
     if (idx < 0) { showResult(null, q); return; }
+    addHistory(rail.trains[idx]); // 记录实际命中的车次号
     selectedTrain = idx;
+    followTrain = true;   // 搜索后开启镜头跟踪
     focusTrain(idx);
     showResult(idx, q);
     needRedraw = true;
   }
 
+  // 车在屏幕上的期望位置：水平居中、垂直偏下（避开顶部结果卡片）
+  // 返回"为了让车落在该点，视图中心应处的 mercator 坐标"
+  function focusCenterFor(carX, carY) {
+    const s = scale();
+    // 目标屏幕点：(W/2, H*0.62)，换算所需视图中心。
+    // screenY = H/2 + (carY - view.cy)*s，要 screenY=0.62H 则 view.cy = carY - 0.12H/s
+    const cx = carX;                                    // 水平居中
+    const cy = carY - (H * 0.62 - H / 2) / s;           // 视图中心上移 → 车显示在中心下方
+    return [clamp(cx, BOUNDS.x0, BOUNDS.x1), clamp(cy, BOUNDS.y0, BOUNDS.y1)];
+  }
+
+  // 算出选中列车此刻的 mercator 位置 [x,y]（沿路径插值），不在运行段则返回 null
+  function selectedTrainPos() {
+    if (selectedTrain == null) return null;
+    const minute = currentMinute();
+    const ivs = R.trainIntervals(rail, selectedTrain);
+    const pos = new Float32Array(3);
+    for (const o of ivs) {
+      const b = o * 6, start = rail.intervals[b], dur = rail.intervals[b + 1];
+      if ((minute - start + R.DAY) % R.DAY < dur && R.intervalPosition(rail, o, minute, pos)) {
+        return [pos[0], pos[1]];
+      }
+    }
+    return null;
+  }
+
   function focusTrain(idx) {
     const ivs = R.trainIntervals(rail, idx);
     if (!ivs.length) return;
-    // 找到当前时刻所在区间，或取第一个有路径的区间
-    const minute = currentMinute();
-    let target = null;
-    for (const o of ivs) {
-      const b = o * 6, start = rail.intervals[b], dur = rail.intervals[b + 1];
-      if ((minute - start + R.DAY) % R.DAY < dur) { target = o; break; }
+    // 优先定位到列车此刻的真实位置（沿轨迹插值点）
+    let p = selectedTrainPos();
+    if (!p) {
+      // 不在运行段：退而求其次，定位到最近一个将发车/刚发车区间的起点站
+      const minute = currentMinute();
+      let target = ivs.find(o => rail.intervals[o * 6 + 5] !== 0) ?? ivs[0];
+      let best = Infinity;
+      for (const o of ivs) {
+        const wait = (rail.intervals[o * 6] - minute + R.DAY) % R.DAY;
+        if (wait < best) { best = wait; target = o; }
+      }
+      const from = rail.intervals[target * 6 + 3];
+      p = [rail.stations[from * 2], rail.stations[from * 2 + 1]];
     }
-    if (target == null) target = ivs.find(o => rail.intervals[o * 6 + 5] !== 0) ?? ivs[0];
-    const b = target * 6;
-    const from = rail.intervals[b + 3];
-    const mx = rail.stations[from * 2], my = rail.stations[from * 2 + 1];
-    if (Number.isFinite(mx)) {
-      view.cx = clamp(mx, BOUNDS.x0, BOUNDS.x1);
-      view.cy = clamp(my, BOUNDS.y0, BOUNDS.y1);
-      view.zoom = Math.max(view.zoom, 8);
+    if (p && Number.isFinite(p[0])) {
+      view.zoom = Math.max(view.zoom, 8.5);
+      const [fcx, fcy] = focusCenterFor(p[0], p[1]);
+      view.cx = fcx; view.cy = fcy;
       bgDirty = true;
     }
+  }
+
+  // 镜头跟随选中列车：仅当车偏离屏幕中心超过阈值才平滑重新居中，
+  // 车在中心附近时镜头静止，避免逐帧重绘底图（区县+铁路网很重）。
+  function trackSelectedTrain() {
+    if (!followTrain || selectedTrain == null) return;
+    const p = selectedTrainPos();
+    if (!p) return;
+    const [wantCx, wantCy] = focusCenterFor(p[0], p[1]); // 车应处的理想视图中心
+    const dcx = wantCx - view.cx, dcy = wantCy - view.cy;
+    const s = scale();
+    const deadPx = Math.min(W, H) * 0.10; // 死区：偏差 < 10% 屏宽不动，省去重绘
+    if (Math.abs(dcx) * s < deadPx && Math.abs(dcy) * s < deadPx) return;
+    view.cx += dcx * 0.15;
+    view.cy += dcy * 0.15;
+    bgDirty = true;
   }
 
   function showResult(idx, query) {
@@ -518,14 +602,16 @@
       const o = ivs[i], b = o * 6, start = rail.intervals[b], dur = rail.intervals[b + 1];
       if ((minute - start + R.DAY) % R.DAY < dur) { cur = o; curIdx = i; break; }
     }
-    let html = `<div class="res-head">${escapeHtml(name)}</div>`;
+    const color = R.trainColor(name);
+    let html = `<div class="res-head"><span class="train-dot" style="background:${color}"></span>${escapeHtml(name)}</div>`;
     if (cur != null) {
       const b = cur * 6;
       const from = rail.stationNames[rail.intervals[b + 3]];
       const to = rail.stationNames[rail.intervals[b + 4]];
       const start = rail.intervals[b], dur = rail.intervals[b + 1];
       const pct = Math.round(((minute - start + R.DAY) % R.DAY) / dur * 100);
-      html += `<div class="res-status">正在 <b>${escapeHtml(to || from)}</b> 区间</div>`;
+      const st = R.trainStatus(start, minute);
+      html += `<div class="res-status">正在 <b>${escapeHtml(to || from)}</b> 区间 <span class="train-status st-${st.key}">${st.label}</span></div>`;
       html += `<div class="res-sub">${escapeHtml(from)} → ${escapeHtml(to)} · ${R.fmtMinute(start)} 发车 · 已走 ${pct}%</div>`;
     } else {
       html += `<div class="res-status">该车此刻不在运行中</div>`;

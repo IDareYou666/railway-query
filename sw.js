@@ -1,9 +1,15 @@
 /* Service Worker —— 首次联网缓存全部资源，之后完全离线可用 */
-const CACHE = 'railway-v4';
+const CACHE = 'railway-v6';
+// 瓦片预缓存：首次联网装齐全部层级，之后任意缩放都能离线
+const TILE_ASSETS = [];
+for (let z = 0; z <= 11; z++) {
+  TILE_ASSETS.push(`./data/tiles/z${z}.bin.gz`, `./data/tiles/z${z}.ibin`);
+}
 const ASSETS = [
   './', './index.html', './manifest.webmanifest', './icon-192.png',
-  './css/style.css', './js/rail.js', './js/app.js',
-  './data/train-simulation-v1.bin.gz', './data/boundaries.json'
+  './css/style.css', './js/rail.js', './js/mvt.js', './js/tiles.js', './js/app.js',
+  './data/train-simulation-v1.bin.gz', './data/boundaries.json.gz',
+  ...TILE_ASSETS
 ];
 
 self.addEventListener('install', e => {

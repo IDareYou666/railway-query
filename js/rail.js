@@ -46,14 +46,57 @@
     const byHour = indexIntervals(intervals, stations);
     // 预计算每条 path 的屏幕包围盒（用于视口裁剪，手机性能关键）
     const pathBounds = computePathBounds(paths, points, vertices);
+    // 推断线路等级与车站等级（原 bin 无类型字段，基于真实车次数据反推）
+    const grades = computeGrades(intervals, labels.trains, nPath, nStation);
 
     return {
       stations, paths, points, vertices, intervals, labels,
       trains: labels.trains, stationNames: labels.stations,
       distance, byHour, pathBounds,
+      pathGrade: grades.pathGrade, stationGrade: grades.stationGrade,
       // 缓存每个车次的区间列表
       _trainIvCache: new Map()
     };
+  }
+
+  // 线路等级: 0=普速 1=快铁/城际 2=高铁；车站等级: 0=小型 1=区域 2=主要 3=枢纽
+  // 依据：车次号前缀(G→高铁, C/D→快铁城际, 其余→普速) + 经停次数(站点)
+  function computeGrades(intervals, trains, nPath, nStation) {
+    const pathGrade = new Uint8Array(nPath);
+    // 每条 path 收集各等级车次的票数，取主导等级（平局时偏向更高等级）
+    const votes = new Uint16Array(nPath * 3);
+    const n = intervals.length / STRIDE;
+    for (let o = 0; o < n; o++) {
+      const b = o * STRIDE;
+      const pathCode = intervals[b + 5];
+      if (pathCode === 0) continue; // 停站区间无路径
+      const pi = Math.abs(pathCode) - 1;
+      if (pi < 0 || pi >= nPath) continue;
+      const t = trains[intervals[b + 2]] || '';
+      const c = t.charCodeAt(0);
+      let g = 0; // 普速
+      if (c === 71) g = 2;              // 'G' 高铁
+      else if (c === 67 || c === 68) g = 1; // 'C'/'D' 快铁城际
+      votes[pi * 3 + g]++;
+    }
+    for (let p = 0; p < nPath; p++) {
+      const hi = votes[p * 3 + 2], fa = votes[p * 3 + 1], no = votes[p * 3];
+      pathGrade[p] = hi >= fa && hi >= no ? 2 : (fa >= no ? 1 : 0);
+    }
+    // 车站等级：按被经停次数分级（枢纽/主要/区域/小型）
+    const stops = new Uint32Array(nStation);
+    for (let o = 0; o < n; o++) {
+      const b = o * STRIDE;
+      const from = intervals[b + 3], to = intervals[b + 4];
+      if (from >= 0 && from < nStation) stops[from]++;
+      if (to >= 0 && to < nStation) stops[to]++;
+    }
+    const stationGrade = new Uint8Array(nStation);
+    for (let s = 0; s < nStation; s++) {
+      const c = stops[s];
+      stationGrade[s] = c >= 800 ? 3 : (c >= 300 ? 2 : (c >= 100 ? 1 : 0));
+    }
+    return { pathGrade, stationGrade };
   }
 
   // 计算每条 path 的累计弧长（米），近似等距投影
@@ -216,9 +259,28 @@
     return String(Math.floor(mm / 60)).padStart(2, '0') + ':' + String(mm % 60).padStart(2, '0');
   }
 
+  // 列车配色（原站规则）：车次首字母 -> 颜色
+  const TRAIN_COLORS = {
+    G: '#4689ff', D: '#a46cf5', C: '#0eb18e', S: '#ef962c',
+    V: '#f65a87', Z: '#10acce', N: '#9aac32'
+  };
+  function trainColor(name) {
+    return TRAIN_COLORS[(name || '').charAt(0).toUpperCase()] || '#7e91a9';
+  }
+  // 列车状态（原站 Kt 规则）：departure 为发车分钟，minute 为当前分钟，null=终到
+  function trainStatus(departure, minute) {
+    if (departure == null) return { key: 'terminal', label: '终到' };
+    const t = departure - minute;
+    if (t <= 0) return { key: 'departed', label: '已发车' };
+    if (t <= 4) return { key: 'checkInClosed', label: '停止检票' };
+    if (t <= 15) return { key: 'checkingIn', label: '检票中' };
+    return { key: 'waiting', label: '候车中' };
+  }
+
   global.Rail = {
     loadRail, parseBin, activeIntervals, trainIntervals, intervalPosition,
     mercatorToLonLat, lonLatToMercator, beijingMinute, beijingSeconds, localMinute, fmtMinute,
+    trainColor, trainStatus, TRAIN_COLORS,
     DAY
   };
 })(window);
