@@ -8,6 +8,7 @@
   const statusEl = document.getElementById('status');
   const searchInput = document.getElementById('search');
   const searchBtn = document.getElementById('searchBtn');
+  const suggestEl = document.getElementById('suggest');
   const historyBar = document.getElementById('historyBar');
   const HISTORY_KEY = 'railway-search-history';
   const HISTORY_MAX = 6;
@@ -334,7 +335,8 @@
   }
 
   function currentMinute() {
-    return R.localMinute(); // 跟随本机本地时间（连续分钟，列车逐秒平滑移动）
+    // 列车位置按整分钟计算（和原站一致）：车每分钟更新一次，停站/候车时不会缓慢漂移
+    return Math.floor(R.localMinute());
   }
 
   function drawSelection() {
@@ -410,15 +412,21 @@
 
   function updateClock() {
     const d = new Date();
-    clockEl.textContent = R.fmtMinute(currentMinute()) + ':' + String(d.getSeconds()).padStart(2, '0');
+    const hhmm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    clockEl.textContent = hhmm + ':' + String(d.getSeconds()).padStart(2, '0');
   }
 
   // ===== 交互 =====
   function bindEvents() {
     window.addEventListener('resize', resize);
     legendToggle.addEventListener('click', () => legendCard.classList.toggle('collapsed'));
-    searchBtn.addEventListener('click', doSearch);
-    searchInput.addEventListener('keydown', e => { if (e.key === 'Enter') doSearch(); });
+    searchBtn.addEventListener('click', () => { suggestEl.classList.add('hidden'); doSearch(); });
+    searchInput.addEventListener('input', renderSuggest);
+    searchInput.addEventListener('focus', renderSuggest);
+    searchInput.addEventListener('keydown', e => {
+      if (e.key === 'Enter') { suggestEl.classList.add('hidden'); doSearch(); }
+      if (e.key === 'Escape') suggestEl.classList.add('hidden');
+    });
     closeBtn.addEventListener('click', () => {
       selectedTrain = null; followTrain = false; resultEl.classList.add('hidden'); needRedraw = true;
     });
@@ -427,7 +435,9 @@
     // 地图拖拽 / 缩放
     let dragging = false, lastX = 0, lastY = 0;
     canvas.addEventListener('pointerdown', e => {
-      // 点地图收起结果卡（不挡视线），但保留车次跟踪显示
+      // 用户手动拖动地图 → 暂停镜头跟踪，让地图可自由滑动
+      followTrain = false;
+      suggestEl.classList.add('hidden');
       if (!resultEl.classList.contains('hidden')) resultEl.classList.add('hidden');
       dragging = true; lastX = e.clientX; lastY = e.clientY;
       canvas.setPointerCapture(e.pointerId);
@@ -446,6 +456,7 @@
     });
     canvas.addEventListener('wheel', e => {
       e.preventDefault();
+      followTrain = false; // 用户手动缩放 → 暂停镜头跟踪
       const [mx, my] = screenToMerc(e.clientX, e.clientY);
       view.zoom = clamp(view.zoom - e.deltaY * 0.002, 4.5, 16);
       const [nx, ny] = screenToMerc(e.clientX, e.clientY);
@@ -464,6 +475,7 @@
     canvas.addEventListener('touchmove', e => {
       if (e.touches.length === 2 && pinchDist) {
         e.preventDefault();
+        followTrain = false; // 用户双指缩放 → 暂停镜头跟踪
         const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
         view.zoom = clamp(view.zoom + Math.log2(d / pinchDist), 4.5, 16);
         pinchDist = d; bgDirty = true; needRedraw = true;
@@ -502,6 +514,38 @@
       });
       historyBar.appendChild(chip);
     }
+  }
+
+  // 输入联想：部分车次号快速匹配填充
+  function renderSuggest() {
+    if (!rail) return;
+    const q = searchInput.value.trim().toUpperCase();
+    if (!q) { suggestEl.classList.add('hidden'); suggestEl.innerHTML = ''; return; }
+    // 前缀匹配优先，最多8条
+    const matches = [];
+    for (let i = 0; i < rail.trains.length && matches.length < 8; i++) {
+      if (rail.trains[i].startsWith(q)) matches.push(i);
+    }
+    if (!matches.length) { suggestEl.classList.add('hidden'); suggestEl.innerHTML = ''; return; }
+    suggestEl.innerHTML = '';
+    for (const idx of matches) {
+      const name = rail.trains[idx];
+      const ep = rail.endpoints && rail.endpoints[idx];
+      const route = ep && ep.length === 2
+        ? (rail.stationNames[ep[0]] || '') + ' → ' + (rail.stationNames[ep[1]] || '')
+        : '';
+      const item = document.createElement('button');
+      item.className = 'suggest-item';
+      item.innerHTML = `<span class="train-dot" style="background:${R.trainColor(name)}"></span>` +
+        `<span class="sg-name">${escapeHtml(name)}</span><span class="sg-route">${escapeHtml(route)}</span>`;
+      item.addEventListener('click', () => {
+        searchInput.value = name;
+        suggestEl.classList.add('hidden');
+        doSearch();
+      });
+      suggestEl.appendChild(item);
+    }
+    suggestEl.classList.remove('hidden');
   }
 
   function doSearch() {
@@ -603,7 +647,14 @@
       if ((minute - start + R.DAY) % R.DAY < dur) { cur = o; curIdx = i; break; }
     }
     const color = R.trainColor(name);
-    let html = `<div class="res-head"><span class="train-dot" style="background:${color}"></span>${escapeHtml(name)}</div>`;
+    // 全程区间（始发 → 终点）
+    let routeHtml = '';
+    const ep = rail.endpoints && rail.endpoints[idx];
+    if (ep && ep.length === 2) {
+      const a = rail.stationNames[ep[0]], b = rail.stationNames[ep[1]];
+      if (a && b) routeHtml = `<div class="res-route">${escapeHtml(a)} <span>→</span> ${escapeHtml(b)}</div>`;
+    }
+    let html = `<div class="res-head"><span class="train-dot" style="background:${color}"></span>${escapeHtml(name)}</div>${routeHtml}`;
     if (cur != null) {
       const b = cur * 6;
       const from = rail.stationNames[rail.intervals[b + 3]];

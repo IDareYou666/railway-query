@@ -52,6 +52,7 @@
     return {
       stations, paths, points, vertices, intervals, labels,
       trains: labels.trains, stationNames: labels.stations,
+      endpoints: labels.endpoints,  // 每车次起终点站索引 [起点,终点]
       distance, byHour, pathBounds,
       pathGrade: grades.pathGrade, stationGrade: grades.stationGrade,
       // 缓存每个车次的区间列表

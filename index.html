@@ -18,7 +18,10 @@
 
     <header id="topbar">
       <div class="search-wrap">
-        <input id="search" type="text" placeholder="输入车次号，如 Z176" autocomplete="off" autocapitalize="characters" spellcheck="false">
+        <div class="search-box">
+          <input id="search" type="text" placeholder="输入车次号，如 Z176" autocomplete="off" autocapitalize="characters" spellcheck="false">
+          <div id="suggest" class="suggest hidden"></div>
+        </div>
         <button id="searchBtn" aria-label="搜索">查</button>
       </div>
       <div id="historyBar" class="history-bar"></div>
