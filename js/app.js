@@ -176,7 +176,7 @@
       const dy = H/2 + (bgView.cy - view.cy) * sc - (H/2) * k;
       ctx.save();
       ctx.translate(dx, dy); ctx.scale(k, k);
-      ctx.drawImage(bgCanvas, 0, 0);
+      ctx.drawImage(bgCanvas, 0, 0, W, H); // 必须指定宽高：bgCanvas是W*dpr物理像素，漏参数会被放大dpr倍
       ctx.restore();
     } else {
       ctx.drawImage(bgCanvas, 0, 0, W, H);
@@ -507,56 +507,86 @@
       view.cy = clamp(view.cy, BOUNDS.y0, BOUNDS.y1);
       bgDirty = true; needRedraw = true;
     }, { passive: false });
-    // 双指缩放：以两指中点为锚点缩放(该点地理位置不动)，手势中变换预览，松手后完整重绘
-    let pinchDist = 0, pinchAnchor = null;
-    let touchLast = null, touchMoved = 0; // 单指拖拽用
+    // 触摸：单指拖拽 / 双指缩放。真机防跳核心：双指放下瞬间坐标会跳变，
+    // 必须"连续多帧、同方向、渐进变化"才认定为真实缩放，单帧跳变一律忽略。
+    let pinchDist = 0, pinchBase = 0;
+    let pinchFrames = 0, pinchSign = 0;   // 连续同向帧数 / 方向(1张开,-1捏合)
+    let touchLast = null, touchMoved = 0;
+    let dragActive = false;               // 单指：累计移动够阈值才真拖拽
+
+
+
     canvas.addEventListener('touchstart', e => {
       suggestEl.classList.add('hidden');
       if (e.touches.length === 2) {
-        pinchDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-        const mx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
-        const my = (e.touches[0].clientY + e.touches[1].clientY) / 2;
-        pinchAnchor = { ...screenToMerc(mx, my), sx: mx, sy: my };
-        pinching = true;
-        touchLast = null; // 进入双指，取消单指拖拽
+        pinchDist = pinchBase = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+        pinchFrames = 0; pinchSign = 0;
+        pinching = true; touchLast = null;
       } else if (e.touches.length === 1) {
         touchLast = { x: e.touches[0].clientX, y: e.touches[0].clientY };
-        touchMoved = 0;
+        touchMoved = 0; dragActive = false;
       }
     }, { passive: true });
+
     canvas.addEventListener('touchmove', e => {
-      if (e.touches.length === 2 && pinchDist) {
+      if (e.touches.length === 2 && pinching) {
         e.preventDefault();
         followTrain = false;
-        const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-        view.zoom = clamp(view.zoom + Math.log2(d / pinchDist), 4.5, 16);
-        if (pinchAnchor) {
-          const sc = scale();
-          view.cx = clamp(pinchAnchor[0] - (pinchAnchor.sx - W/2) / sc, BOUNDS.x0, BOUNDS.x1);
-          view.cy = clamp(pinchAnchor[1] - (pinchAnchor.sy - H/2) / sc, BOUNDS.y0, BOUNDS.y1);
+        const t0 = e.touches[0], t1 = e.touches[1];
+        const d = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
+        const dev = d / (pinchBase || 1) - 1;  // 相对基准的偏离
+
+        // 回到基准附近 → 判定为抖动，全部清零（放下不动时一直走这里）
+        if (Math.abs(dev) < 0.05) {
+          pinchFrames = 0; pinchSign = 0; pinchDist = d; return;
         }
+        // 方向与之前相反 → 抖动，重置
+        const sign = dev > 0 ? 1 : -1;
+        if (pinchSign && sign !== pinchSign) {
+          pinchFrames = 0; pinchSign = 0; pinchDist = d; return;
+        }
+        // 连续同向帧累加
+        pinchSign = sign;
+        pinchFrames++;
+        // 未满 4 帧连续同向 → 不缩放（单帧/偶发跳变在此被吞掉）
+        if (pinchFrames < 4) { pinchDist = d; return; }
+
+        // 已确认真实缩放：增量缩放 + 每帧限幅
+        const ratio = d / (pinchDist || d);
+        if (ratio > 1.3 || ratio < 0.77) { pinchDist = d; return; } // 单帧暴变忽略
+        let dz = Math.log2(ratio);
+        dz = Math.max(-0.25, Math.min(0.25, dz)); // 每帧最多 0.25 级，杜绝一次性暴跳
+        const cx = (t0.clientX + t1.clientX) / 2;
+        const cy = (t0.clientY + t1.clientY) / 2;
+        const [ax, ay] = screenToMerc(cx, cy);
+        view.zoom = clamp(view.zoom + dz, 4.5, 16);
+        const sc = scale();
+        view.cx = clamp(ax - (cx - W/2) / sc, BOUNDS.x0, BOUNDS.x1);
+        view.cy = clamp(ay - (cy - H/2) / sc, BOUNDS.y0, BOUNDS.y1);
         pinchDist = d;
         needRedraw = true;
       } else if (e.touches.length === 1 && touchLast && !pinching) {
-        // 单指拖拽
         e.preventDefault();
         followTrain = false;
         const t = e.touches[0];
         const dx = t.clientX - touchLast.x, dy = t.clientY - touchLast.y;
         touchMoved += Math.hypot(dx, dy);
         touchLast = { x: t.clientX, y: t.clientY };
+        // 累计移动 > 8px 才认定为真拖拽，放下瞬间的微动忽略
+        if (!dragActive && touchMoved < 8) return;
+        dragActive = true;
         view.cx = clamp(view.cx - dx / scale(), BOUNDS.x0, BOUNDS.x1);
         view.cy = clamp(view.cy - dy / scale(), BOUNDS.y0, BOUNDS.y1);
         bgDirty = true; needRedraw = true;
       }
     }, { passive: false });
+
     const endTouch = e => {
       if (pinching) {
-        if (e.touches.length < 2) { pinching = false; bgDirty = true; needRedraw = true; }
-        pinchDist = 0; pinchAnchor = null;
+        if (e.touches.length < 2) { pinching = false; pinchFrames = 0; pinchSign = 0; bgDirty = true; needRedraw = true; }
+        pinchDist = 0;
       } else if (e.touches.length === 0 && touchLast) {
-        // 单指点击(几乎没移动) → 切换结果卡
-        if (touchMoved < 6 && selectedTrain != null && rail) {
+        if (touchMoved < 8 && selectedTrain != null && rail) {
           if (resultEl.classList.contains('hidden')) showResult(selectedTrain, rail.trains[selectedTrain]);
           else resultEl.classList.add('hidden');
         }
