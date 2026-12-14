@@ -1,6 +1,6 @@
 {
-  "name": "东风波铁路车次查询",
-  "short_name": "铁路车次",
+  "name": "列车实时位置查询",
+  "short_name": "列车位置",
   "description": "输入车次号，地图上查看列车位置",
   "start_url": "./index.html",
   "scope": "./",
