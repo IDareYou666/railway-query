@@ -82,7 +82,56 @@ body {
 .suggest-item:active, .suggest-item:hover { background: rgba(33,97,140,.1); }
 .suggest-item .train-dot { width: 9px; height: 9px; }
 .suggest-item .sg-name { font-weight: 600; min-width: 42px; }
-.suggest-item .sg-route { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggest-item .sg-route { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+/* 开行状态标签 */
+.st-tag {
+  display: inline-block; font-size: 11px; line-height: 1.5; font-weight: 500;
+  padding: 1px 7px; border-radius: 10px; margin-left: 8px; white-space: nowrap;
+  border: 1px solid transparent; vertical-align: middle;
+}
+.st-compact { font-size: 10px; padding: 0 5px; margin-left: 0; }
+.st-future { color: #8a5a00; background: #fff4d6; border-color: #f0d998; }
+@media (prefers-color-scheme: dark) {
+  .st-future { color: #ffd98a; background: #4a3810; border-color: #7a5f22; }
+}
+/* 数据来源标签 */
+.src-badge {
+  display: inline-block; font-size: 11px; line-height: 1.5; font-weight: 600;
+  padding: 1px 7px; border-radius: 10px; margin-left: 8px; white-space: nowrap;
+  vertical-align: middle; border: 1px solid transparent;
+}
+.src-llt { color: #0a6b3d; background: #e2f6ea; border-color: #a8ddc2; }
+.src-web { color: #8a5a00; background: #fff4d6; border-color: #f0d998; }
+@media (prefers-color-scheme: dark) {
+  .src-llt { color: #8fe6b8; background: #163b29; border-color: #2c6b4a; }
+  .src-web { color: #ffd98a; background: #4a3810; border-color: #7a5f22; }
+}
+/* 版本选择卡片(冲突车并列) */
+.ver-pick {
+  display: block; width: 100%;
+  padding: 10px 12px; margin-top: 8px; border-radius: 10px;
+  border: 1px solid var(--line, #dde3e8); background: var(--card, #fff);
+  cursor: pointer; text-align: left; font: inherit;
+}
+.ver-pick:active { opacity: .7; }
+.vp-row1 { display: flex; align-items: center; gap: 8px; }
+.vp-badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 9px; white-space: nowrap; flex-shrink: 0; }
+.vp-llt .vp-badge { color: #0a6b3d; background: #e2f6ea; }
+.vp-web .vp-badge { color: #8a5a00; background: #fff4d6; }
+.vp-name { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
+.vp-note { font-size: 11px; color: var(--muted); white-space: nowrap; flex-shrink: 0; }
+.vp-row2 { display: block; margin-top: 5px; font-size: 12px; color: var(--muted); overflow: hidden; white-space: nowrap; }
+/* 显示不全时横向往复滚动 */
+.vp-scrollable.vp-scroll {
+  animation: vpMarquee var(--vp-dur, 4s) ease-in-out 1s infinite alternate;
+}
+@keyframes vpMarquee {
+  from { transform: translateX(0); }
+  to { transform: translateX(var(--vp-dist, 0)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vp-scrollable.vp-scroll { animation: none; }
+}
 #searchBtn {
   width: 56px; height: 44px; font-size: 16px; font-weight: 600;
   background: var(--accent); color: #fff; border: none; border-radius: 12px;
@@ -107,6 +156,18 @@ body {
 .close {
   position: absolute; top: 8px; right: 10px; width: 30px; height: 30px;
   background: transparent; color: var(--muted); border: none; font-size: 24px; line-height: 1;
+}
+/* 详情卡返回上一级(版本选择)按钮 */
+.res-back {
+  display: inline-block; margin-right: 8px; padding: 2px 9px;
+  font: inherit; font-size: 12px; font-weight: 500; line-height: 1.5;
+  color: var(--accent, #215f8c); background: rgba(33,97,140,.08);
+  border: 1px solid rgba(33,97,140,.25); border-radius: 12px;
+  cursor: pointer; vertical-align: middle;
+}
+.res-back:active { background: rgba(33,97,140,.18); }
+@media (prefers-color-scheme: dark) {
+  .res-back { color: #8fc7ef; background: rgba(143,199,239,.1); border-color: rgba(143,199,239,.3); }
 }
 /* 版权说明：右下角小字，致敬原站 */
 #credit {

@@ -20,10 +20,11 @@
   const colorToggle = document.getElementById('colorToggle');
   const COLOR_KEY = 'railway-color-terrain';
 
-  let rail = null;          // 解析后的铁路数据
+  let rail = null;          // 路路通版铁路数据(无 bin、无网站版)
   let boundaries = null;    // 行政边界 GeoJSON
   let terrain = null;       // 地形晕渲底图
   let routeLines = null;    // 车次→完整经由（线路上全部站点，CC BY 4.0）
+  let stationXY = null;     // 站名→[x,y]（含插值小站），用于缺失路径区间逐站直线插值
   let tileSource = null;    // 分类瓦片数据源
   let loadedZoom = -1;      // 已加载的瓦片层级
   let view = { cx: 0.79, cy: 0.39, zoom: 5.2 }; // 视图中心(mercator)+缩放
@@ -99,12 +100,36 @@
           return JSON.parse(txt);
         } catch (_) { return null; }
       };
-      const [r, b, rl] = await Promise.all([
-        R.loadRail('data/train-simulation-v1.bin.gz', 'data/schedule.json.gz'),
+      const loadStationXY = async () => {
+        try {
+          const resp = await fetch('data/station-extra.json.gz');
+          if (!resp.ok) return null;
+          const txt = await new Response(
+            new Blob([await resp.arrayBuffer()]).stream().pipeThrough(new DecompressionStream('gzip'))
+          ).text();
+          return JSON.parse(txt);
+        } catch (_) { return null; }
+      };
+      const [r, b, rl, sxy] = await Promise.all([
+        R.loadRail('data/geometry.json.gz', 'data/schedule.json.gz'),
         loadBoundaries(),
-        loadRouteLines()
+        loadRouteLines(),
+        loadStationXY()
       ]);
-      rail = r; boundaries = b; routeLines = rl;
+      rail = r;                    // 唯一路路通版
+      boundaries = b;
+      // route-full 新格式 {names,data}：按车次名建 Map（与 schedule 索引解耦）
+      if (rl && Array.isArray(rl.names) && Array.isArray(rl.data)) {
+        const m = new Map();
+        for (let i = 0; i < rl.names.length; i++) m.set(rl.names[i], rl.data[i]);
+        routeLines = m;
+      } else {
+        routeLines = rl;   // 兼容旧格式
+      }
+      stationXY = sxy;
+      // 构造"逐站坐标路径"：车次名 → [[站名,km,x,y,是否办客],...]
+      // 供 bin 无几何路径的区间逐站直线插值(车沿每个小站平滑移动)
+      buildFallbackPaths();
       // 地形底图异步加载，失败不影响铁路显示
       if (window.Terrain) {
         terrain = new window.Terrain();
@@ -407,8 +432,31 @@
     ctx.beginPath();
     let any = false;
     for (const o of ivs) {
-      const pc = rail.intervals[o * 6 + 5];
-      if (pc === 0) continue;
+      const b = o * 6;
+      const pc = rail.intervals[b + 5];
+      const from = rail.intervals[b + 3], to = rail.intervals[b + 4];
+      if (pc === 0) {
+        // 无 bin 几何的运行区间：用逐站坐标折线画轨迹(含小站)
+        if (from === to) continue;
+        const fp = rail._fallbackPaths;
+        const path = fp && fp.get(trainName);
+        if (!path || path.length < 2) continue;
+        const fn = rail.stationNames[from], tn = rail.stationNames[to];
+        let i0 = -1, i1 = -1;
+        for (let i = 0; i < path.length; i++) {
+          if (i0 < 0 && path[i][0] === fn) i0 = i;
+          if (path[i][0] === tn) { i1 = i; break; }
+        }
+        if (i0 < 0 || i1 <= i0) continue;
+        any = true;
+        let prev = null;
+        for (let i = i0; i <= i1; i++) {
+          const [x, y] = mercToScreen(path[i][2], path[i][3]);
+          if (prev) { ctx.moveTo(prev[0], prev[1]); ctx.lineTo(x, y); }
+          prev = [x, y];
+        }
+        continue;
+      }
       const T = Math.abs(pc) - 1;
       if (T < 0 || T >= rail.paths.length - 1) continue;
       any = true;
@@ -657,6 +705,42 @@
     }
   }
 
+  // 构造逐站坐标路径：车次名 → [[站名, km, x, y, 办客], ...]
+  //  Combine 途经表站点(含小站)与站坐标表；供缺失 bin 路径的区间逐站插值。
+  function buildFallbackPaths() {
+    const fp = new Map();
+    if (!routeLines || !stationXY) { rail._fallbackPaths = fp; return; }
+    const names = routeLines instanceof Map ? [...routeLines.keys()] : Object.keys(routeLines);
+    for (const nm of names) {
+      const data = routeLines instanceof Map ? routeLines.get(nm) : routeLines[nm];
+      if (!data || !data.stops || !data.stops.length) continue;
+      const path = [];
+      for (const st of data.stops) {
+        const xy = stationXY[st[0]];
+        if (xy && Number.isFinite(xy[0]) && Number.isFinite(xy[1])) {
+          path.push([st[0], st[1], xy[0], xy[1], st[2] ? 1 : 0]);
+        }
+      }
+      if (path.length >= 2) fp.set(nm, path);
+    }
+    rail._fallbackPaths = fp;
+  }
+
+  // 显示名：捆绑的上下行车次用 / 连接，如 Z176/Z177
+  function trainLabel(idx) {
+    const al = rail && rail.aliases && rail.aliases[idx];
+    return (al && al.length > 1) ? al.join('/') : (rail ? rail.trains[idx] : '');
+  }
+
+  // 车次匹配：主名 + 全部别名(上下行)，如 Z176/Z177 搜任一都能命中同一趟
+  function matchAlias(i, q, exact) {
+    const names = rail.aliases && rail.aliases[i] ? rail.aliases[i] : [rail.trains[i]];
+    for (const n of names) {
+      if (exact ? n === q : n.startsWith(q)) return true;
+    }
+    return false;
+  }
+
   // 输入联想：部分车次号快速匹配填充
   function renderSuggest() {
     if (!rail) return;
@@ -665,12 +749,13 @@
     // 前缀匹配优先，最多8条
     const matches = [];
     for (let i = 0; i < rail.trains.length && matches.length < 8; i++) {
-      if (rail.trains[i].startsWith(q)) matches.push(i);
+      if (matchAlias(i, q, false)) matches.push(i);
     }
     if (!matches.length) { suggestEl.classList.add('hidden'); suggestEl.innerHTML = ''; return; }
     suggestEl.innerHTML = '';
     for (const idx of matches) {
       const name = rail.trains[idx];
+      const label = trainLabel(idx);
       const ep = rail.endpoints && rail.endpoints[idx];
       const route = ep && ep.length === 2
         ? (rail.stationNames[ep[0]] || '') + ' → ' + (rail.stationNames[ep[1]] || '')
@@ -678,7 +763,8 @@
       const item = document.createElement('button');
       item.className = 'suggest-item';
       item.innerHTML = `<span class="train-dot" style="background:${R.trainColor(name)}"></span>` +
-        `<span class="sg-name">${escapeHtml(name)}</span><span class="sg-route">${escapeHtml(route)}</span>`;
+        `<span class="sg-name">${escapeHtml(label)}</span>${statusTag(idx, true)}` +
+        `<span class="sg-route">${escapeHtml(route)}</span>`;
       item.addEventListener('click', () => {
         searchInput.value = name;
         suggestEl.classList.add('hidden');
@@ -689,20 +775,40 @@
     suggestEl.classList.remove('hidden');
   }
 
+  // 在某个数据源里查车次，返回最佳匹配索引(精确优先，其次前缀)
+  function findIn(src, q) {
+    if (!src) return -1;
+    for (let i = 0; i < src.trains.length; i++) if (matchAliasIn(src, i, q, true)) return i;
+    for (let i = 0; i < src.trains.length; i++) if (matchAliasIn(src, i, q, false)) return i;
+    return -1;
+  }
+  function matchAliasIn(src, i, q, exact) {
+    const names = src.aliases && src.aliases[i] ? src.aliases[i] : [src.trains[i]];
+    for (const n of names) if (exact ? n === q : n.startsWith(q)) return true;
+    return false;
+  }
   function doSearch() {
     if (!rail) return;
     const q = searchInput.value.trim().toUpperCase();
     if (!q) return;
-    // 精确匹配优先，其次前缀
-    let idx = rail.trains.indexOf(q);
-    if (idx < 0) idx = rail.trains.findIndex(t => t.startsWith(q));
+    const idx = findIn(rail, q);
     if (idx < 0) { showResult(null, q); return; }
-    addHistory(rail.trains[idx]); // 记录实际命中的车次号
+    addHistory(q);
     selectedTrain = idx;
-    followTrain = true;   // 搜索后开启镜头跟踪
+    followTrain = true;
     focusTrain(idx);
-    showResult(idx, q);
+    showResult(idx, rail.trains[idx]);
     needRedraw = true;
+  }
+
+  // 该车是否有"忠于路路通"的权威途经表(auth=1且非调图车)
+  function hasAuthRoute(src, idx) {
+    if (!src || src._source !== 'llt') return false;
+    if (src.status && src.status[idx] === 1) return false;   // 调图车不给
+    const name = src.trains[idx];
+    const item = routeLines instanceof Map ? routeLines.get(name)
+               : (routeLines && routeLines[name]);
+    return !!(item && item.auth === 1 && item.stops && item.stops.length);
   }
 
   // 车在屏幕上的期望位置：水平居中、垂直偏下（避开顶部结果卡片）
@@ -774,7 +880,23 @@
 
   // 生成"途经线路"完整经由表（含不办客小站），办客站带*高亮，客里表里程
   function buildRouteLinesHtml(idx) {
-    const data = routeLines && routeLines[idx];
+    // 按车次名(含上下行别名)查找，不再用索引（两个数据源顺序不同）
+    let data = null;
+    if (routeLines instanceof Map) {
+      const names = (rail.aliases && rail.aliases[idx]) || [rail.trains[idx]];
+      for (const n of names) {
+        if (routeLines.has(n)) { data = routeLines.get(n); break; }
+      }
+      // 带字母后缀的旧车次名也试一下（D202B -> D202）
+      if (!data) {
+        for (const n of names) {
+          const base = n.replace(/[A-Z]$/, '');
+          if (base !== n && routeLines.has(base)) { data = routeLines.get(base); break; }
+        }
+      }
+    } else {
+      data = routeLines && routeLines[idx];   // 兼容旧格式
+    }
     if (!data || !data.stops || !data.stops.length) return '';
     const stops = data.stops; // [[站名, km, 是否办客, 线路名], ...]
     // 站名->发车时间
@@ -815,6 +937,7 @@
       if ((minute - start + R.DAY) % R.DAY < dur) { cur = o; curIdx = i; break; }
     }
     const color = R.trainColor(name);
+    const srcBadge = '<span class="src-badge src-llt" title="路路通官方时刻+途经">路路通</span>';
     // 全程区间（始发 → 终点）
     let routeHtml = '';
     const ep = rail.endpoints && rail.endpoints[idx];
@@ -822,7 +945,7 @@
       const a = rail.stationNames[ep[0]], b = rail.stationNames[ep[1]];
       if (a && b) routeHtml = `<div class="res-route">${escapeHtml(a)} <span>→</span> ${escapeHtml(b)}</div>`;
     }
-    let html = `<div class="res-head"><span class="train-dot" style="background:${color}"></span>${escapeHtml(name)}</div>${routeHtml}`;
+    let html = `<div class="res-head"><span class="train-dot" style="background:${color}"></span>${escapeHtml(trainLabel(idx))}${srcBadge}${statusTag(idx)}</div>${routeHtml}`;
     if (cur != null) {
       const b = cur * 6;
       const from = rail.stationNames[rail.intervals[b + 3]];
@@ -846,8 +969,9 @@
       html += `<div class="res-status">该车此刻不在运行中</div>`;
       html += `<div class="res-sub">共 ${ivs.length} 个运行区间</div>`;
     }
-    // 途经线路面板（可折叠）
-    html += buildRouteLinesHtml(idx);
+    // 途经线路面板——只显示忠于路路通的官方途经表(auth=1且非调图车)；
+    // 推断/无数据/调图车/网站版一律不给，避免拿推断数据冒充路路通。
+    if (hasAuthRoute(rail, idx)) html += buildRouteLinesHtml(idx);
     // 时刻表（前后几站）
     html += '<div class="res-timeline">';
     // 整趟车时刻表：全部运行段按发车时间排序（跳过停站占位行），卡片内可上下滚动
@@ -890,6 +1014,28 @@
 
   function escapeHtml(s) {
     return String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  }
+
+  // 开行状态：0=现行(当前在跑，不显示标签)，1=调图(未开行或已停运)
+  function statusInfo(idx) {
+    const v = rail && rail.status ? rail.status[idx] : 0;
+    if (v === 1) {
+      const d = rail.startDates && rail.startDates[idx];
+      const when = d && d >= 20260101
+        ? `${String(d).slice(4, 6)}-${String(d).slice(6, 8)}`
+        : '';
+      return {
+        cls: 'st-future',
+        text: when ? `调图 ${when}` : '调图',
+        title: when ? `新调图，${when}起开行` : '新调图车次，当前未开行'
+      };
+    }
+    return null;
+  }
+  function statusTag(idx, compact) {
+    const info = statusInfo(idx);
+    if (!info) return '';
+    return `<span class="st-tag ${info.cls}${compact ? ' st-compact' : ''}" title="${info.title}">${escapeHtml(info.text)}</span>`;
   }
 
   init();

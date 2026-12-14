@@ -17,36 +17,43 @@
     return buf;
   }
 
-  // 加载：bin.gz 只取几何，schedule.json.gz 提供车次/时刻/站序（路路通数据源）
-  // 季度调图只需更新 schedule.json.gz，几何无需变动。
-  async function loadRail(url, scheduleUrl) {
-    let buf = await gunzip(await fetch(url).then(r => {
+  // 无 bin 对比版：geometry.json.gz 提供纯几何，schedule.json.gz 提供车次/时刻/站序(路路通)。
+  // 只有路路通版，不读 bin、不提供网站版。
+  async function loadRail(geometryUrl, scheduleUrl) {
+    const gbuf = await gunzip(await fetch(geometryUrl).then(r => {
       if (!r.ok) throw new Error('几何数据加载失败');
       return r.arrayBuffer();
     }));
-    const rail = parseBin(buf);
-    // 用路路通时刻覆盖 bin 的车次/站点/区间；几何(paths/points/vertices)保留 bin
+    const geo = JSON.parse(new TextDecoder().decode(gbuf));
+    const paths = new Uint32Array(geo.paths);
+    const points = new Uint32Array(geo.points);
+    const vertices = new Float32Array(geo.vertices);
+    const rail = {
+      stations: new Float32Array(geo.stations),
+      paths, points, vertices,
+      pathGrade: new Uint8Array(geo.pathGrade),
+      stationGrade: new Uint8Array(geo.stationGrade),
+      distance: pathDistances(paths, points, vertices),
+      pathBounds: computePathBounds(paths, points, vertices),
+      _trainIvCache: new Map(),
+      _source: 'llt'
+    };
     if (scheduleUrl) {
-      try {
-        const gbuf = await gunzip(await fetch(scheduleUrl).then(r => {
-          if (!r.ok) throw new Error('时刻数据加载失败');
-          return r.arrayBuffer();
-        }));
-        const sched = JSON.parse(new TextDecoder().decode(gbuf));
-        rail.trains = sched.trains;
-        rail.stationNames = sched.stationNames;
-        rail.stations = new Float32Array(sched.stations);
-        rail.intervals = new Int32Array(sched.intervals);
-        rail.endpoints = sched.endpoints;
-        rail.labels.trains = sched.trains;
-        rail.labels.stations = sched.stationNames;
-        rail.labels.endpoints = sched.endpoints;
-        rail._trainIvCache = new Map();
-        rail.byHour = indexIntervals(rail.intervals, rail.stations);
-        // pathGrade/stationGrade 保留 bin 原值：几何与路径索引一致，分级不受时刻源切换影响
-      } catch (e) {
-        console.warn('路路通时刻加载失败，回退 bin 自带时刻:', e);
-      }
+      const sbuf = await gunzip(await fetch(scheduleUrl).then(r => {
+        if (!r.ok) throw new Error('时刻数据加载失败');
+        return r.arrayBuffer();
+      }));
+      const sched = JSON.parse(new TextDecoder().decode(sbuf));
+      rail.trains = sched.trains;
+      rail.stationNames = sched.stationNames;
+      rail.stations = new Float32Array(sched.stations);
+      rail.intervals = new Int32Array(sched.intervals);
+      rail.endpoints = sched.endpoints;
+      rail.status = sched.status || null;
+      rail.aliases = sched.aliases || null;
+      rail.startDates = sched.startDates || null;
+      rail.labels = { trains: sched.trains, stations: sched.stationNames, endpoints: sched.endpoints };
+      rail.byHour = indexIntervals(rail.intervals, rail.stations);
     }
     return rail;
   }
@@ -244,8 +251,50 @@
       out[2] = 1; // 在路径上
       return true;
     }
+    // pc=0 且 from≠to：bin 无几何路径的运行区间。
+    // 若已加载逐站坐标(fallbackPaths)，按途经小站逐段直线插值，车沿每个站平滑移动。
+    if (from !== to) {
+      const fp = rail._fallbackPaths;
+      if (fp) {
+        const tname = rail.trains[iv[b + 2]];
+        const path = fp.get(tname);
+        if (path && path.length >= 2) {
+          // 在本车途经序列里定位 from、to 站(按站名)
+          const fn = rail.stationNames[from], tn = rail.stationNames[to];
+          let i0 = -1, i1 = -1;
+          for (let i = 0; i < path.length; i++) {
+            if (i0 < 0 && path[i][0] === fn) i0 = i;
+            if (path[i][0] === tn) { i1 = i; break; }
+          }
+          if (i0 >= 0 && i1 > i0) {
+            const seg = path.slice(i0, i1 + 1);
+            // 用里程把时间比例 frac 映射到段内位置
+            const km0 = seg[0][1], km1 = seg[seg.length - 1][1];
+            const span = km1 - km0;
+            const targetKm = span !== 0 ? km0 + frac * span : seg[0][1];
+            // 找 targetKm 落在哪两站之间
+            let k = 0;
+            while (k < seg.length - 2 && (seg[k+1][1] - km0) * (span >= 0 ? 1 : -1) < (targetKm - km0) * (span >= 0 ? 1 : -1)) k++;
+            const a = seg[k], c = seg[Math.min(k + 1, seg.length - 1)];
+            const sk = c[1] - a[1];
+            const w = sk !== 0 ? Math.max(0, Math.min(1, (targetKm - a[1]) / sk)) : 0;
+            out[0] = a[2] + (c[2] - a[2]) * w;
+            out[1] = a[3] + (c[3] - a[3]) * w;
+            out[2] = 1;
+            return true;
+          }
+          // 定位失败：用途经序列首末站坐标直线插值兜底
+          const A = path[0], B = path[path.length - 1];
+          out[0] = A[2] + (B[2] - A[2]) * frac;
+          out[1] = A[3] + (B[3] - A[3]) * frac;
+          out[2] = 1;
+          return true;
+        }
+      }
+      return false;   // 无逐站数据：不画(维持原行为)
+    }
     // 停站：直接用站点坐标
-    if (from !== to || !Number.isFinite(rail.stations[from * 2])) return false;
+    if (!Number.isFinite(rail.stations[from * 2])) return false;
     out[0] = rail.stations[from * 2];
     out[1] = rail.stations[from * 2 + 1];
     out[2] = 0;
