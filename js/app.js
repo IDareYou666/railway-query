@@ -746,11 +746,26 @@
     if (!rail) return;
     const q = searchInput.value.trim().toUpperCase();
     if (!q) { suggestEl.classList.add('hidden'); suggestEl.innerHTML = ''; return; }
-    // 前缀匹配优先，最多8条
-    const matches = [];
-    for (let i = 0; i < rail.trains.length && matches.length < 8; i++) {
-      if (matchAlias(i, q, false)) matches.push(i);
+    // 收集全部前缀匹配，按匹配度排序：精确匹配 > 名字越短越优先 > 表内顺序。
+    // 例：搜 G23 → G23 排第一，然后 G238/G239 > G2311/G2356...
+    const cand = [];
+    const seen = new Set();
+    for (let i = 0; i < rail.trains.length; i++) {
+      const names = rail.aliases && rail.aliases[i] ? rail.aliases[i] : [rail.trains[i]];
+      let exact = false, minLen = Infinity;
+      for (const n of names) {
+        if (n === q) exact = true;
+        if (n.startsWith(q) && n.length < minLen) minLen = n.length;
+      }
+      if (!isFinite(minLen)) continue;
+      const label = trainLabel(i);
+      if (seen.has(label)) continue;   // 同名车次(不同版本/时期)只显示一条
+      seen.add(label);
+      cand.push({ i, exact, minLen });
     }
+    // 精确优先；再按最短匹配名长度升序（越接近输入越靠前）；再按表内顺序
+    cand.sort((a, b) => (b.exact - a.exact) || (a.minLen - b.minLen) || (a.i - b.i));
+    const matches = cand.slice(0, 8).map(x => x.i);
     if (!matches.length) { suggestEl.classList.add('hidden'); suggestEl.innerHTML = ''; return; }
     suggestEl.innerHTML = '';
     for (const idx of matches) {
