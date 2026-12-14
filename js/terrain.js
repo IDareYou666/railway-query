@@ -17,32 +17,16 @@
     // vivid 热链接缓存: key -> {img, state:'loading'|'ok'|'fail'}
     this.vividCache = new Map();
     this.onProgress = null;  // 有瓦片加载完成时回调，触发重绘
+    this.vividEnabled = true; // 彩色地形开关：开=热链接原站彩色，关=本地灰度晕渲
   }
+  Terrain.prototype.setVivid = function (enabled) {
+    this.vividEnabled = !!enabled;
+  };
 
   Terrain.prototype.load = async function () {
-    try {
-      const [binResp, idxResp] = await Promise.all([
-        fetch('data/terrain.bin.gz'),
-        fetch('data/terrain.idx')
-      ]);
-      if (!binResp.ok || !idxResp.ok) throw new Error('no terrain');
-      const gzBuf = await binResp.arrayBuffer();
-      const raw = await new Response(
-        new Blob([gzBuf]).stream().pipeThrough(new DecompressionStream('gzip'))
-      ).arrayBuffer();
-      this.data = new Uint8Array(raw);
-      const lines = (await idxResp.text()).trim().split('\n');
-      for (const line of lines) {
-        const r = JSON.parse(line);
-        this.idx.set(`${r[0]}/${r[1]}/${r[2]}`, r[3]);
-      }
-      this.ready = true;
-      return true;
-    } catch (e) {
-      console.warn('地形底图(本地)加载失败:', e.message);
-      this.ready = false;
-      return false;
-    }
+    // 彩色地形走热链接，无需加载本地灰度数据；白底/彩色二选一
+    this.ready = true;
+    return true;
   };
 
   // 加载原站 vivid 瓦片（TMS scheme: y 需翻转）
@@ -66,12 +50,14 @@
   Terrain.prototype.drawGray = function (ctx, off, dx, dy, dw, dh) {
     if (off == null || !this.data) return;
     const d = this.data, img = this.img.data;
+    // 极淡渲染：灰度仅作"关掉彩色时"的备用底纹，对比度压到很低，
+    // 避免高缩放 overzoom 时相邻瓦片块的亮度差形成一格一格的阴影
     for (let i = 0; i < EXT*EXT; i++) {
       const g = d[off + i];
-      const v = 224 + (g - 100) * 0.22;
-      const val = v > 255 ? 255 : v < 218 ? 218 : v;
+      const v = 240 + (g - 100) * 0.08; // g:100-251 -> v:240-252，块间差异极小
+      const val = v > 252 ? 252 : v < 238 ? 238 : v;
       const o = i*4;
-      img[o] = val; img[o+1] = val + 2; img[o+2] = val + 4; img[o+3] = 255;
+      img[o] = val; img[o+1] = val + 1; img[o+2] = val + 2; img[o+3] = 255;
     }
     this.ctx.putImageData(this.img, 0, 0);
     ctx.drawImage(this.canvas, dx, dy, dw, dh);
@@ -80,6 +66,8 @@
   // 渲染入口
   Terrain.prototype.render = function (ctx, vp, mercToScreen, zoom) {
     if (!this.ready) return;
+    // 彩色关闭：不画任何地形，直接用纯色白底(#eef1f3)+行政边界，彻底无瓦片块阴影
+    if (!this.vividEnabled) return;
     const z = Math.max(0, Math.min(11, Math.round(zoom + 1)));
     const n = Math.pow(2, z);
     const x0 = Math.max(0, Math.floor(vp.x0 * n));
@@ -93,24 +81,14 @@
         const [ex, ey] = mercToScreen((tx+1)*cell, (ty+1)*cell);
         const dw = ex-sx+1, dh = ey-sy+1;
         // 优先原站彩色瓦片
-        const vivid = this.getVivid(z, tx, ty);
+        const vivid = this.vividEnabled ? this.getVivid(z, tx, ty) : null;
         if (vivid) {
           // vivid 是 TMS，取图时已翻转；画到对应 xyz 位置
           ctx.globalAlpha = 1;
           ctx.drawImage(vivid, 0, 0, vivid.width, vivid.height, sx, sy, dw, dh);
           continue;
         }
-        // 回退：父级 vivid 加载中/失败 → 用本地灰度
-        let gz = Math.min(6, z), gx = Math.floor(tx * Math.pow(2,gz) / n), gy = Math.floor(ty * Math.pow(2,gz) / n);
-        let off = this.idx.get(`${gz}/${gx}/${gy}`);
-        if (off == null) {
-          while (gz > 0) {
-            gz--; gx = Math.floor(gx/2); gy = Math.floor(gy/2);
-            off = this.idx.get(`${gz}/${gx}/${gy}`);
-            if (off != null) break;
-          }
-        }
-        if (off != null) this.drawGray(ctx, off, sx, sy, dw, dh);
+        // 彩色瓦片未加载到位 → 留白底（不再回退灰度，避免高缩放 overzoom 的瓦片块阴影）
       }
     }
   };

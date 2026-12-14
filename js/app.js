@@ -17,6 +17,8 @@
   const clockEl = document.getElementById('clock');
   const legendCard = document.getElementById('legendCard');
   const legendToggle = document.getElementById('legendToggle');
+  const colorToggle = document.getElementById('colorToggle');
+  const COLOR_KEY = 'railway-color-terrain';
 
   let rail = null;          // 解析后的铁路数据
   let boundaries = null;    // 行政边界 GeoJSON
@@ -93,6 +95,11 @@
       // 地形底图异步加载，失败不影响铁路显示
       if (window.Terrain) {
         terrain = new window.Terrain();
+        // 读取彩色地形开关状态（默认开）
+        let colorOn = true;
+        try { const v = localStorage.getItem(COLOR_KEY); if (v === '0') colorOn = false; } catch (_) {}
+        terrain.setVivid(colorOn);
+        colorToggle.setAttribute('aria-pressed', colorOn ? 'true' : 'false');
         // vivid 瓦片陆续加载完成 → 触发底图重绘
         terrain.onProgress = () => {
           if (!pinching) bgDirty = true; // 手势中不触发完整重绘
@@ -447,6 +454,13 @@
   function bindEvents() {
     window.addEventListener('resize', resize);
     legendToggle.addEventListener('click', () => legendCard.classList.toggle('collapsed'));
+    colorToggle.addEventListener('click', () => {
+      const on = colorToggle.getAttribute('aria-pressed') !== 'true';
+      colorToggle.setAttribute('aria-pressed', on ? 'true' : 'false');
+      try { localStorage.setItem(COLOR_KEY, on ? '1' : '0'); } catch (_) {}
+      if (terrain) terrain.setVivid(on);
+      bgDirty = true; needRedraw = true; // 立即重绘底图
+    });
     searchBtn.addEventListener('click', () => { suggestEl.classList.add('hidden'); doSearch(); });
     searchInput.addEventListener('input', renderSuggest);
     searchInput.addEventListener('focus', renderSuggest);
