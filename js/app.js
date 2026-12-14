@@ -13,11 +13,6 @@
   const HISTORY_KEY = 'railway-search-history';
   const HISTORY_MAX = 6;
   const resultEl = document.getElementById('result');
-  const resultReopen = document.getElementById('resultReopen');
-  const reopenName = document.getElementById('reopenName');
-  const reopenOpen = document.getElementById('reopenOpen');
-  const reopenClose = document.getElementById('reopenClose');
-  const endQueryBtn = document.getElementById('endQuery');
   const closeBtn = document.getElementById('closeBtn');
   const clockEl = document.getElementById('clock');
   const legendCard = document.getElementById('legendCard');
@@ -25,6 +20,7 @@
 
   let rail = null;          // 解析后的铁路数据
   let boundaries = null;    // 行政边界 GeoJSON
+  let terrain = null;       // 地形晕渲底图
   let tileSource = null;    // 分类瓦片数据源
   let loadedZoom = -1;      // 已加载的瓦片层级
   let view = { cx: 0.79, cy: 0.39, zoom: 5.2 }; // 视图中心(mercator)+缩放
@@ -39,6 +35,8 @@
   const bgCanvas = document.createElement('canvas');
   const bgCtx = bgCanvas.getContext('2d');
   let bgDirty = true;
+  let bgView = null;      // 底图最近一次完整渲染时的视图(zoom,cx,cy)
+  let pinching = false;   // 双指缩放进行中：用变换预览，避免每帧全量重绘
 
   // 中国范围 mercator 大致边界，用于限制平移
   const BOUNDS = { x0: 0.70, x1: 0.88, y0: 0.31, y1: 0.46 };
@@ -92,6 +90,16 @@
         loadBoundaries()
       ]);
       rail = r; boundaries = b;
+      // 地形底图异步加载，失败不影响铁路显示
+      if (window.Terrain) {
+        terrain = new window.Terrain();
+        // vivid 瓦片陆续加载完成 → 触发底图重绘
+        terrain.onProgress = () => {
+          if (!pinching) bgDirty = true; // 手势中不触发完整重绘
+          needRedraw = true;
+        };
+        terrain.load().then(ok => { if (ok) { bgDirty = true; needRedraw = true; } });
+      }
       const d = new Date();
       status(`已加载 ${rail.trains.length} 车次 · 当前时间 ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')} 实时播放`);
       resize();
@@ -146,7 +154,8 @@
     ctx.clearRect(0, 0, W, H);
     if (!rail) return;
     // 底图（边界+铁路+站点）只在视图变化时重画到离屏 canvas
-    if (bgDirty) {
+    // 双指手势中强制不重画（冻结底图，只做变换预览），彻底避免卡顿
+    if (bgDirty && !pinching) {
       drawBoundaries();
       // 有分类瓦片用瓦片渲染真实分类；否则回退到 bin 推断线路
       if (tileSource && loadedZoom >= 0) {
@@ -156,9 +165,21 @@
         drawRailways(); drawStations();
       }
       bgDirty = false;
+      bgView = { zoom: view.zoom, cx: view.cx, cy: view.cy };
     }
-    // 每帧把缓存底图贴上；列车层只画搜索选中的车，不显示未搜索的全部列车
-    ctx.drawImage(bgCanvas, 0, 0, W, H);
+    // 贴底图：双指缩放中对缓存底图做仿射变换预览(快)，松手后再完整重绘
+    if (pinching && bgView) {
+      const k = Math.pow(2, view.zoom - bgView.zoom); // 缩放比
+      const sc = scale();
+      const dx = W/2 - (bgView.cx - view.cx) * sc - (W/2) * k;
+      const dy = H/2 - (bgView.cy - view.cy) * sc - (H/2) * k;
+      ctx.save();
+      ctx.translate(dx, dy); ctx.scale(k, k);
+      ctx.drawImage(bgCanvas, 0, 0);
+      ctx.restore();
+    } else {
+      ctx.drawImage(bgCanvas, 0, 0, W, H);
+    }
     if (selectedTrain != null) drawSelection();
   }
 
@@ -169,6 +190,8 @@
     bgCtx.fillStyle = css.getPropertyValue('--bg-map').trim() || '#0d1b2a';
     bgCtx.fillRect(0, 0, W, H);
     const vp = viewport();
+    // 地形晕渲底纹（叠在底色之上、行政边界之下）
+    if (terrain && terrain.ready) terrain.render(bgCtx, vp, mercToScreen, view.zoom);
 
     // 省级边界：始终显示
     bgCtx.lineWidth = 1.4;
@@ -340,8 +363,8 @@
   }
 
   function currentMinute() {
-    // 列车位置按整分钟计算（和原站一致）：车每分钟更新一次，停站/候车时不会缓慢漂移
-    return Math.floor(R.localMinute());
+    // 连续分钟(含秒)：运行区间内列车平滑移动；停站区间 pathCode=0 固定站点坐标，自然不动
+    return R.localMinute();
   }
 
   function drawSelection() {
@@ -405,8 +428,8 @@
     lastFrame = now;
     needRedraw = true; // 跟随本机时间，逐帧平滑
     trackSelectedTrain(); // 镜头持续跟随选中列车
-    // 缩放跨层级时加载对应分类瓦片
-    if (tileSource) {
+    // 缩放跨层级时加载对应分类瓦片（双指手势中跳过，松手后再加载，避免中途卡顿）
+    if (tileSource && !pinching) {
       const wantZ = Math.max(0, Math.min(11, Math.round(view.zoom + 1)));
       if (wantZ !== loadedZoom && !tileSource.cache.has(wantZ) && !tileSource.failed.has(wantZ)) ensureZoom(wantZ);
       else if (wantZ !== loadedZoom && tileSource.cache.has(wantZ)) { loadedZoom = wantZ; bgDirty = true; }
@@ -432,39 +455,23 @@
       if (e.key === 'Enter') { suggestEl.classList.add('hidden'); doSearch(); }
       if (e.key === 'Escape') suggestEl.classList.add('hidden');
     });
-    // 关闭当前车次查询：清空选中状态，地图恢复无车
+    // 关闭当前车次查询：清空选中状态，地图恢复无车（只有右上角×触发）
     function clearSelection() {
       selectedTrain = null; selectedIv = null; followTrain = false;
-      resultEl.classList.add('hidden'); resultReopen.classList.add('hidden');
+      resultEl.classList.add('hidden');
       suggestEl.classList.add('hidden');
       needRedraw = true;
     }
     closeBtn.addEventListener('click', clearSelection);
-    endQueryBtn.addEventListener('click', clearSelection);
-    reopenClose.addEventListener('click', clearSelection);
-    // 点左上角入口重新展开结果卡
-    reopenOpen.addEventListener('click', () => {
-      if (selectedTrain != null && rail) {
-        showResult(selectedTrain, rail.trains[selectedTrain]);
-        resultReopen.classList.add('hidden');
-      }
-    });
     setInterval(updateClock, 1000);
 
     // 地图拖拽 / 缩放
-    let dragging = false, lastX = 0, lastY = 0;
+    let dragging = false, lastX = 0, lastY = 0, downX = 0, downY = 0;
     canvas.addEventListener('pointerdown', e => {
       // 用户手动拖动地图 → 暂停镜头跟踪，让地图可自由滑动
       followTrain = false;
       suggestEl.classList.add('hidden');
-      if (!resultEl.classList.contains('hidden')) {
-        resultEl.classList.add('hidden');
-        // 保留选中车时，左上角显示重新展开入口
-        if (selectedTrain != null) {
-          reopenName.textContent = rail ? rail.trains[selectedTrain] : '车次';
-          resultReopen.classList.remove('hidden');
-        }
-      }
+      downX = e.clientX; downY = e.clientY;
       dragging = true; lastX = e.clientX; lastY = e.clientY;
       canvas.setPointerCapture(e.pointerId);
     });
@@ -479,6 +486,15 @@
     canvas.addEventListener('pointerup', e => {
       dragging = false;
       try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+      // 点地图(几乎没移动)切换结果卡显示/隐藏；拖拽不触发
+      const moved = Math.hypot(e.clientX - downX, e.clientY - downY);
+      if (moved < 6 && selectedTrain != null && rail) {
+        if (resultEl.classList.contains('hidden')) {
+          showResult(selectedTrain, rail.trains[selectedTrain]); // 展开
+        } else {
+          resultEl.classList.add('hidden'); // 收起
+        }
+      }
     });
     canvas.addEventListener('wheel', e => {
       e.preventDefault();
@@ -491,11 +507,12 @@
       view.cy = clamp(view.cy, BOUNDS.y0, BOUNDS.y1);
       bgDirty = true; needRedraw = true;
     }, { passive: false });
-    // 双指缩放
+    // 双指缩放：手势中用变换预览(不重画底图)，松手后完整重绘
     let pinchDist = 0;
     canvas.addEventListener('touchstart', e => {
       if (e.touches.length === 2) {
         pinchDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+        pinching = true;
       }
     }, { passive: true });
     canvas.addEventListener('touchmove', e => {
@@ -504,9 +521,16 @@
         followTrain = false; // 用户双指缩放 → 暂停镜头跟踪
         const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
         view.zoom = clamp(view.zoom + Math.log2(d / pinchDist), 4.5, 16);
-        pinchDist = d; bgDirty = true; needRedraw = true;
+        pinchDist = d;
+        needRedraw = true; // 关键：手势中不设 bgDirty，走变换预览(中心不变)
       }
     }, { passive: false });
+    const endPinch = () => {
+      if (pinching) { pinching = false; bgDirty = true; needRedraw = true; }
+      pinchDist = 0;
+    };
+    canvas.addEventListener('touchend', endPinch, { passive: true });
+    canvas.addEventListener('touchcancel', endPinch, { passive: true });
   }
 
   function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
@@ -686,30 +710,62 @@
       const from = rail.stationNames[rail.intervals[b + 3]];
       const to = rail.stationNames[rail.intervals[b + 4]];
       const start = rail.intervals[b], dur = rail.intervals[b + 1];
+      const pathCode = rail.intervals[b + 5];
+      const isStop = pathCode === 0 && from === to;
       const pct = Math.round(((minute - start + R.DAY) % R.DAY) / dur * 100);
-      const st = R.trainStatus(start, minute);
-      html += `<div class="res-status">正在 <b>${escapeHtml(to || from)}</b> 区间 <span class="train-status st-${st.key}">${st.label}</span></div>`;
-      html += `<div class="res-sub">${escapeHtml(from)} → ${escapeHtml(to)} · ${R.fmtMinute(start)} 发车 · 已走 ${pct}%</div>`;
+      if (isStop) {
+        // 停站区间：显示"停靠XX站 · 停站中"，不显示"XX→XX"
+        const departAt = start + dur;
+        const minsLeft = Math.max(0, Math.ceil(departAt - minute));
+        html += `<div class="res-status">停靠 <b>${escapeHtml(from)}</b> 站 <span class="train-status st-checkingIn">停站中</span></div>`;
+        html += `<div class="res-sub">预计 ${R.fmtMinute(departAt)} 发车 · 约 ${minsLeft} 分钟后开车</div>`;
+      } else {
+        const st = R.trainStatus(start, minute);
+        html += `<div class="res-status">正在 <b>${escapeHtml(to || from)}</b> 区间 <span class="train-status st-${st.key}">${st.label}</span></div>`;
+        html += `<div class="res-sub">${escapeHtml(from)} → ${escapeHtml(to)} · ${R.fmtMinute(start)} 发车 · 已走 ${pct}%</div>`;
+      }
     } else {
       html += `<div class="res-status">该车此刻不在运行中</div>`;
       html += `<div class="res-sub">共 ${ivs.length} 个运行区间</div>`;
     }
     // 时刻表（前后几站）
     html += '<div class="res-timeline">';
-    const showFrom = curIdx >= 0 ? Math.max(0, curIdx - 2) : 0;
-    const showTo = Math.min(ivs.length, showFrom + 6);
+    // 整趟车时刻表：全部运行段按发车时间排序（跳过停站占位行），卡片内可上下滚动
+    const curStart = cur != null ? rail.intervals[cur * 6] : 0;
+    const timed = ivs.filter(o => {
+      const ob = o * 6;
+      return rail.intervals[ob + 3] !== rail.intervals[ob + 4]; // 只留运行段
+    }).sort((a, b) => (rail.intervals[a * 6] - rail.intervals[b * 6] + R.DAY) % R.DAY);
+    const showFrom = 0, showTo = timed.length;
+    // 高亮：运行中高亮当前区间；停站时高亮紧随其后的第一个运行区间
+    let activeIv = null;
+    const curIsStop = cur != null && rail.intervals[cur * 6 + 5] === 0;
+    if (cur != null) {
+      if (!curIsStop) activeIv = cur;
+      else {
+        // 停站后按"发车时间"找紧接着的运行区间（而非数组顺序）
+        const curEnd = rail.intervals[cur * 6] + rail.intervals[cur * 6 + 1];
+        let best = null, bestGap = Infinity;
+        for (const o of ivs) {
+          const ob = o * 6;
+          if (rail.intervals[ob + 5] === 0) continue;
+          const os = rail.intervals[ob];
+          const gap = (os - curEnd + R.DAY) % R.DAY;
+          if (gap < bestGap) { bestGap = gap; best = o; }
+        }
+        activeIv = best;
+      }
+    }
     for (let i = showFrom; i < showTo; i++) {
-      const o = ivs[i], b = o * 6;
+      const o = timed[i], b = o * 6;
       const st = rail.stationNames[rail.intervals[b + 3]];
       const en = rail.stationNames[rail.intervals[b + 4]];
-      if (rail.intervals[b + 3] === rail.intervals[b + 4]) continue;
-      const cls = i === curIdx ? 'active' : '';
+      const cls = o === activeIv ? 'active' : '';
       html += `<div class="res-row ${cls}"><span>${R.fmtMinute(rail.intervals[b])}</span><span>${escapeHtml(st)} → ${escapeHtml(en)}</span></div>`;
     }
     html += '</div>';
     document.getElementById('resultBody').innerHTML = html;
     resultEl.classList.remove('hidden');
-    resultReopen.classList.add('hidden');
   }
 
   function escapeHtml(s) {

@@ -1,5 +1,5 @@
 /* Service Worker —— 首次联网缓存全部资源，之后完全离线可用 */
-const CACHE = 'railway-v9';
+const CACHE = 'railway-v11';
 // 瓦片预缓存：首次联网装齐全部层级，之后任意缩放都能离线
 const TILE_ASSETS = [];
 for (let z = 0; z <= 11; z++) {
@@ -7,8 +7,9 @@ for (let z = 0; z <= 11; z++) {
 }
 const ASSETS = [
   './', './index.html', './manifest.webmanifest', './icon-192.png',
-  './css/style.css', './js/rail.js', './js/mvt.js', './js/tiles.js', './js/app.js',
+  './css/style.css', './js/rail.js', './js/mvt.js', './js/tiles.js', './js/terrain.js', './js/app.js',
   './data/train-simulation-v1.bin.gz', './data/boundaries.json.gz',
+  './data/terrain.bin.gz', './data/terrain.idx',
   ...TILE_ASSETS
 ];
 
@@ -24,15 +25,23 @@ self.addEventListener('activate', e => {
 });
 
 // 缓存优先：命中缓存直接用，否则网络拉取并缓存
+// 跨域图片(原站vivid)也缓存，这样放大看过的彩色瓦片离线仍可用
 self.addEventListener('fetch', e => {
-  if (e.request.method !== 'GET') return;
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  const sameOrigin = new URL(req.url).origin === self.location.origin;
   e.respondWith(
-    caches.match(e.request).then(hit => hit || fetch(e.request).then(resp => {
-      if (resp.ok) {
+    caches.match(req).then(hit => hit || fetch(req).then(resp => {
+      // 缓存 ok 响应，或 opaque/no-cors 图片响应（type 为空或 opaque）
+      if (resp.ok || resp.type === 'opaque' || req.destination === 'image') {
         const copy = resp.clone();
-        caches.open(CACHE).then(c => c.put(e.request, copy));
+        caches.open(CACHE).then(c => c.put(req, copy)).catch(() => {});
       }
       return resp;
-    }).catch(() => caches.match('./index.html')))
+    }).catch(() => {
+      // 同源导航失败回退首页；跨域图片失败则抛错（由 img.onerror 回退灰度底图）
+      if (sameOrigin && req.mode === 'navigate') return caches.match('./index.html');
+      throw new Error('network failed');
+    }))
   );
 });

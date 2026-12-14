@@ -146,51 +146,58 @@
         }
       }
     }
-    // 线路：复刻原站 MapLibre 样式
-    // 线宽按 zoom 插值（屏幕像素），原站: 1→0.4875, 5→1.125, 6→2.55, 10→4.65, 14→6.3
+    // ===== 线路：严格复刻原站 MapLibre 图层结构 =====
+    // 每个分类三层：本体 → 隧道 → markings(内芯)，按原站 order 依次叠加
     const vz = view.zoom;
     const lineW = interpZoom(vz, [[1,.4875],[2,.675],[5,1.125],[6,2.55],[10,4.65],[14,6.3],[16,7.2]]);
     const connW = interpZoom(vz, [[7,1.125],[10,1.5],[14,2.1],[16,2.4]]);
-    // 白色内芯宽度: 5→0.45, 6→1.215, 10→2.475, 14→3.3；opacity 5→0, 7→1
+    // 普通内芯(白色虚线): 5→.45,6→1.215,10→2.475,14→3.3; opacity 5→0,7→1
     const markW = interpZoom(vz, [[5,.45],[6,1.215],[10,2.475],[14,3.3],[16,3.8]]);
     const markOpacity = Math.max(0, Math.min(1, (vz - 5) / 2));
+    // 在建/联络线内芯(同色点状): 7→4.2,10→5.25,14→6.75
+    const dotMarkW = interpZoom(vz, [[7,4.2],[10,5.25],[14,6.75],[16,7.7]]);
     g.lineCap = 'butt'; g.lineJoin = 'round';
+    // 原站绘制顺序 = Object.entries(ct)：construction→connector→conventional→intercity→highSpeed
+    // 高铁最后画=最上层（xn 数组只是图例顺序，不是绘制顺序）
     const order = ['construction', 'connector', 'conventional', 'intercity', 'highSpeed'];
-    // 原站各线路 minzoom: construction/highSpeed/intercity/conventional=1, connector=7
     const lineMinZoom = { construction: 1, connector: 7, conventional: 1, intercity: 1, highSpeed: 1 };
-    const markable = []; // 需要画白色内芯的线段(隧道除外)
     for (const cls of order) {
-      if (vz < lineMinZoom[cls]) continue; // 联络线等放大到指定级别才出现
+      if (vz < lineMinZoom[cls]) continue;
       const lines = byCls[cls];
       if (!lines.length) continue;
-      const w = cls === 'connector' ? connW : lineW;
+      const isConn = cls === 'connector';
+      const w = isConn ? connW : lineW;
+      const color = LINE_COLORS[cls];
       const solid = lines.filter(ln => !ln.tunnel);
       const tunnels = lines.filter(ln => ln.tunnel);
-      // 本体实线
+      // 1) 本体实线
       if (solid.length) {
-        g.strokeStyle = LINE_COLORS[cls]; g.lineWidth = w; g.setLineDash([]);
-        g.beginPath();
-        for (const ln of solid) drawLine(g, ln.pts);
-        g.stroke();
-        markable.push(...solid);
+        g.strokeStyle = color; g.lineWidth = w; g.setLineDash([]);
+        g.beginPath(); for (const ln of solid) drawLine(g, ln.pts); g.stroke();
       }
-      // 隧道：同色短虚线，原站 dasharray [1.8333,1.1667]
+      // 2) 隧道：同色虚线 (connector dash[2.6667,2], 其他[1.8333,1.1667])
       if (tunnels.length) {
-        g.strokeStyle = LINE_COLORS[cls]; g.lineWidth = w;
-        g.setLineDash([w * 1.8333, w * 1.1667]);
+        g.strokeStyle = color; g.lineWidth = w;
+        g.setLineDash(isConn ? [w*2.6667, w*2] : [w*1.8333, w*1.1667]);
+        g.beginPath(); for (const ln of tunnels) drawLine(g, ln.pts); g.stroke();
+      }
+      // 3) markings 内芯：minzoom=max(本级minzoom,5)
+      const markMin = Math.max(lineMinZoom[cls], 5);
+      if (vz >= markMin) {
+        if (isConn) {
+          // 联络线：同色点状内芯 dash[.12,1.6667]
+          g.strokeStyle = color; g.lineWidth = dotMarkW;
+          g.setLineDash([dotMarkW*.12, dotMarkW*1.6667]);
+        } else {
+          // 其他：白色虚线内芯 dash[2.3333,2.3333]
+          g.strokeStyle = `rgba(255,255,255,${markOpacity})`;
+          g.lineWidth = markW;
+          g.setLineDash([markW*2.3333, markW*2.3333]);
+        }
         g.beginPath();
-        for (const ln of tunnels) drawLine(g, ln.pts);
+        for (const ln of lines) drawLine(g, ln.pts); // 原站 markings 对全部线路(含隧道)
         g.stroke(); g.setLineDash([]);
       }
-    }
-    // 白色内芯虚线：叠加在所有线路本体之上，dasharray [2.3333,2.3333]
-    if (markOpacity > 0 && markW > 0) {
-      g.strokeStyle = `rgba(255,255,255,${markOpacity})`;
-      g.lineWidth = markW;
-      g.setLineDash([markW * 2.3333, markW * 2.3333]);
-      g.beginPath();
-      for (const ln of markable) drawLine(g, ln.pts);
-      g.stroke(); g.setLineDash([]);
     }
     // ===== 站点：完全复刻原站样式与缩放规律 =====
     // 原站 X 映射: hub(S0)z1 r4.3 #ab345a / major(S1)z4 r3.55 #284e7f /

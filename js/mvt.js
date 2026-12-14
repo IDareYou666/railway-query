@@ -152,7 +152,7 @@
               const [val, p2] = varint(v, i); i = p2;
               tags.push([k, val]);
             }
-            for (let t = 0; t < tags.length; t += 2) {
+            for (let t = 0; t < tags.length; t++) {
               const key = keysSafe(rl.keys, tags[t][0]);
               const val = rl.values[tags[t][1]];
               if (key != null) props[key] = val;
@@ -185,7 +185,7 @@
               const [val, p2] = varint(v, i); i = p2;
               tags.push([k, val]);
             }
-            for (let t = 0; t < tags.length; t += 2) {
+            for (let t = 0; t < tags.length; t++) {
               const key = keysSafe(sl.keys, tags[t][0]);
               const val = sl.values[tags[t][1]];
               if (key != null) props[key] = val;
