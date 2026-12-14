@@ -169,10 +169,11 @@
     }
     // 贴底图：双指缩放中对缓存底图做仿射变换预览(快)，松手后再完整重绘
     if (pinching && bgView) {
-      const k = Math.pow(2, view.zoom - bgView.zoom); // 缩放比
+      const k = Math.pow(2, view.zoom - bgView.zoom); // 当前相对底图的缩放比
       const sc = scale();
-      const dx = W/2 - (bgView.cx - view.cx) * sc - (W/2) * k;
-      const dy = H/2 - (bgView.cy - view.cy) * sc - (H/2) * k;
+      // bgCanvas 像素 p_bg → 当前屏幕：p_screen = k*p_bg + [W/2 + (bgView.cx-view.cx)*sc - W/2*k]
+      const dx = W/2 + (bgView.cx - view.cx) * sc - (W/2) * k;
+      const dy = H/2 + (bgView.cy - view.cy) * sc - (H/2) * k;
       ctx.save();
       ctx.translate(dx, dy); ctx.scale(k, k);
       ctx.drawImage(bgCanvas, 0, 0);
@@ -193,22 +194,20 @@
     // 地形晕渲底纹（叠在底色之上、行政边界之下）
     if (terrain && terrain.ready) terrain.render(bgCtx, vp, mercToScreen, view.zoom);
 
-    // 省级边界：始终显示
-    bgCtx.lineWidth = 1.4;
-    bgCtx.strokeStyle = css.getPropertyValue('--line-boundary').trim() || '#55738f';
-    for (const f of boundaries.province.features) drawGeom(f.geometry, bgCtx, vp);
+    // 行政边界：白色描边打底 + 彩色线，保证在彩色地形底图上清晰
+    const strokeBorders = (features, haloW, lineW, color, haloAlpha) => {
+      bgCtx.lineJoin = 'round'; bgCtx.lineCap = 'round';
+      bgCtx.lineWidth = haloW; bgCtx.strokeStyle = `rgba(255,255,255,${haloAlpha})`;
+      for (const f of features) drawGeom(f.geometry, bgCtx, vp);
+      bgCtx.lineWidth = lineW; bgCtx.strokeStyle = color;
+      for (const f of features) drawGeom(f.geometry, bgCtx, vp);
+    };
+    // 省级边界：始终显示，加深加粗作为主要层级
+    strokeBorders(boundaries.province.features, 4.2, 2.1, '#3c5368', 0.88);
     // 市级边界：中等缩放显示
-    if (view.zoom >= 6.3) {
-      bgCtx.lineWidth = 1.1;
-      bgCtx.strokeStyle = css.getPropertyValue('--line-city').trim() || '#3d5871';
-      for (const f of boundaries.city.features) drawGeom(f.geometry, bgCtx, vp);
-    }
+    if (view.zoom >= 6.3) strokeBorders(boundaries.city.features, 3.2, 1.4, '#52697d', 0.82);
     // 县级边界：较大缩放显示
-    if (view.zoom >= 7.8) {
-      bgCtx.lineWidth = 0.9;
-      bgCtx.strokeStyle = css.getPropertyValue('--line-county').trim() || '#2c4256';
-      for (const f of boundaries.county.features) drawGeom(f.geometry, bgCtx, vp);
-    }
+    if (view.zoom >= 7.8) strokeBorders(boundaries.county.features, 2.8, 1.1, '#647b8e', 0.78);
     // 九段线
     bgCtx.strokeStyle = css.getPropertyValue('--line-dash').trim() || '#6b7f92';
     bgCtx.setLineDash([4, 3]);
@@ -238,24 +237,24 @@
   // 绘制行政区名称（带描边保证可读），按缩放选择层级并做防重叠
   function drawLabels(vp, css) {
     if (view.zoom < 5.2) return; // 全国视图太密，不显示
+    // 省→市→县三级按缩放层级显示名称，字色清晰、白描边保证在彩色底图上可读
     let feats, font, color;
     if (view.zoom < 6.3) {
-      feats = boundaries.province.features; font = 500; color = css.getPropertyValue('--label').trim() || '#3d4d5c';
+      feats = boundaries.province.features; font = 600; color = '#33475b';
     } else if (view.zoom < 7.8) {
-      // 站名已开始密集出现：行政区名淡化为背景参考，不抢站名视觉
-      feats = boundaries.city.features; font = 400; color = '#9aa9b5';
+      feats = boundaries.city.features; font = 600; color = '#4a5d70';
     } else {
-      feats = boundaries.county.features; font = 400; color = '#b3bec8';
+      feats = boundaries.county.features; font = 500; color = '#5a6b7c';
     }
-    const size = view.zoom < 6.3 ? 12 : (view.zoom < 7.8 ? 11 : 10);
+    const size = view.zoom < 6.3 ? 14 : (view.zoom < 7.8 ? 13 : 12);
     bgCtx.font = `${font} ${size}px -apple-system, "PingFang SC", sans-serif`;
     bgCtx.textAlign = 'center';
     bgCtx.textBaseline = 'middle';
-    bgCtx.lineWidth = 3;
-    bgCtx.strokeStyle = css.getPropertyValue('--label-halo').trim() || 'rgba(9,18,29,0.9)';
+    bgCtx.lineWidth = 3.5;
+    bgCtx.strokeStyle = css.getPropertyValue('--label-halo').trim() || 'rgba(255,255,255,0.92)';
     bgCtx.fillStyle = color;
     const placed = [];
-    const minGap = size * 3;
+    const minGap = size * 2.6;
     for (const f of feats) {
       const label = f.properties && f.properties.label;
       const name = f.properties && f.properties.name;
@@ -507,11 +506,14 @@
       view.cy = clamp(view.cy, BOUNDS.y0, BOUNDS.y1);
       bgDirty = true; needRedraw = true;
     }, { passive: false });
-    // 双指缩放：手势中用变换预览(不重画底图)，松手后完整重绘
-    let pinchDist = 0;
+    // 双指缩放：以两指中点为锚点缩放(该点地理位置不动)，手势中变换预览，松手后完整重绘
+    let pinchDist = 0, pinchAnchor = null; // anchor: {mercX,mercY, screenX, screenY}
     canvas.addEventListener('touchstart', e => {
       if (e.touches.length === 2) {
         pinchDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+        const mx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+        const my = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        pinchAnchor = { ...screenToMerc(mx, my), sx: mx, sy: my };
         pinching = true;
       }
     }, { passive: true });
@@ -521,8 +523,14 @@
         followTrain = false; // 用户双指缩放 → 暂停镜头跟踪
         const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
         view.zoom = clamp(view.zoom + Math.log2(d / pinchDist), 4.5, 16);
+        // 保持两指中点的地理位置不动：调整 view 中心
+        if (pinchAnchor) {
+          const sc = scale();
+          view.cx = clamp(pinchAnchor[0] - (pinchAnchor.sx - W/2) / sc, BOUNDS.x0, BOUNDS.x1);
+          view.cy = clamp(pinchAnchor[1] - (pinchAnchor.sy - H/2) / sc, BOUNDS.y0, BOUNDS.y1);
+        }
         pinchDist = d;
-        needRedraw = true; // 关键：手势中不设 bgDirty，走变换预览(中心不变)
+        needRedraw = true; // 手势中不设 bgDirty，走变换预览
       }
     }, { passive: false });
     const endPinch = () => {
