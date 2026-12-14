@@ -15,6 +15,9 @@
   const resultEl = document.getElementById('result');
   const resultReopen = document.getElementById('resultReopen');
   const reopenName = document.getElementById('reopenName');
+  const reopenOpen = document.getElementById('reopenOpen');
+  const reopenClose = document.getElementById('reopenClose');
+  const endQueryBtn = document.getElementById('endQuery');
   const closeBtn = document.getElementById('closeBtn');
   const clockEl = document.getElementById('clock');
   const legendCard = document.getElementById('legendCard');
@@ -429,13 +432,18 @@
       if (e.key === 'Enter') { suggestEl.classList.add('hidden'); doSearch(); }
       if (e.key === 'Escape') suggestEl.classList.add('hidden');
     });
-    closeBtn.addEventListener('click', () => {
-      selectedTrain = null; followTrain = false;
+    // 关闭当前车次查询：清空选中状态，地图恢复无车
+    function clearSelection() {
+      selectedTrain = null; selectedIv = null; followTrain = false;
       resultEl.classList.add('hidden'); resultReopen.classList.add('hidden');
+      suggestEl.classList.add('hidden');
       needRedraw = true;
-    });
+    }
+    closeBtn.addEventListener('click', clearSelection);
+    endQueryBtn.addEventListener('click', clearSelection);
+    reopenClose.addEventListener('click', clearSelection);
     // 点左上角入口重新展开结果卡
-    resultReopen.addEventListener('click', () => {
+    reopenOpen.addEventListener('click', () => {
       if (selectedTrain != null && rail) {
         showResult(selectedTrain, rail.trains[selectedTrain]);
         resultReopen.classList.add('hidden');
@@ -651,7 +659,7 @@
 
   function showResult(idx, query) {
     if (idx == null) {
-      resultEl.innerHTML = `<div class="res-head">未找到车次 ${escapeHtml(query)}</div><div class="res-sub">试试完整车次号，如 Z176、V786、C15</div>`;
+      document.getElementById('resultBody').innerHTML = `<div class="res-head">未找到车次 ${escapeHtml(query)}</div><div class="res-sub">试试完整车次号，如 Z176、V786、C15</div>`;
       resultEl.classList.remove('hidden');
       return;
     }
@@ -699,7 +707,7 @@
       html += `<div class="res-row ${cls}"><span>${R.fmtMinute(rail.intervals[b])}</span><span>${escapeHtml(st)} → ${escapeHtml(en)}</span></div>`;
     }
     html += '</div>';
-    resultEl.innerHTML = html;
+    document.getElementById('resultBody').innerHTML = html;
     resultEl.classList.remove('hidden');
     resultReopen.classList.add('hidden');
   }

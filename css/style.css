@@ -107,14 +107,29 @@ body {
 /* 结果卡收起后的重新展开入口（左上角） */
 .result-reopen {
   position: absolute; top: calc(env(safe-area-inset-top) + 118px); left: 12px;
-  padding: 5px 11px; font-size: 12px; font-weight: 600;
+  display: flex; align-items: center; gap: 2px;
   background: var(--panel); color: var(--accent);
   border: 1px solid var(--panel-border); border-radius: 12px;
   box-shadow: 0 2px 8px rgba(30,50,70,.12);
-  cursor: pointer; z-index: 6; pointer-events: auto;
+  z-index: 6; pointer-events: auto; overflow: hidden;
 }
 .result-reopen.hidden { display: none; }
-.result-reopen:active { background: rgba(33,97,140,.12); }
+.reopen-open { padding: 5px 8px 5px 11px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.reopen-open:active { background: rgba(33,97,140,.12); }
+.reopen-close {
+  padding: 4px 9px; font-size: 15px; line-height: 1;
+  background: transparent; color: var(--muted); border: none;
+  border-left: 1px solid var(--panel-border); cursor: pointer;
+}
+.reopen-close:active { background: rgba(192,57,43,.12); color: #b03a2e; }
+/* 结果卡内"结束查询"按钮 */
+.end-query {
+  display: block; width: 100%; margin-top: 10px; padding: 7px;
+  font-size: 12px; color: var(--muted);
+  background: rgba(90,105,120,.08); border: 1px solid var(--panel-border);
+  border-radius: 8px; cursor: pointer;
+}
+.end-query:active { background: rgba(192,57,43,.12); color: #b03a2e; }
 /* 版权说明：右下角小字，致敬原站 */
 #credit {
   position: absolute; right: 10px; bottom: calc(env(safe-area-inset-bottom) + 82px);
