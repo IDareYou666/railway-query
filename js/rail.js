@@ -6,20 +6,49 @@
   const STRIDE = 6;          // 每条 interval 的字段数
   const MAGIC = 0x52575331;  // bin 魔数 "RWS1"（大端）
 
-  // 解压并解析 bin -> 结构化数据
-  async function loadRail(url) {
-    let buf = await fetch(url).then(r => {
-      if (!r.ok) throw new Error('几何数据加载失败');
-      return r.arrayBuffer();
-    });
-    // gzip 魔数 0x1f 0x8b 时用浏览器原生解压
+  // 解压 gzip ArrayBuffer（浏览器原生）
+  async function gunzip(buf) {
     const head = new Uint8Array(buf, 0, Math.min(2, buf.byteLength));
     if (head[0] === 31 && head[1] === 139) {
       buf = await new Response(
         new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))
       ).arrayBuffer();
     }
-    return parseBin(buf);
+    return buf;
+  }
+
+  // 加载：bin.gz 只取几何，schedule.json.gz 提供车次/时刻/站序（路路通数据源）
+  // 季度调图只需更新 schedule.json.gz，几何无需变动。
+  async function loadRail(url, scheduleUrl) {
+    let buf = await gunzip(await fetch(url).then(r => {
+      if (!r.ok) throw new Error('几何数据加载失败');
+      return r.arrayBuffer();
+    }));
+    const rail = parseBin(buf);
+    // 用路路通时刻覆盖 bin 的车次/站点/区间；几何(paths/points/vertices)保留 bin
+    if (scheduleUrl) {
+      try {
+        const gbuf = await gunzip(await fetch(scheduleUrl).then(r => {
+          if (!r.ok) throw new Error('时刻数据加载失败');
+          return r.arrayBuffer();
+        }));
+        const sched = JSON.parse(new TextDecoder().decode(gbuf));
+        rail.trains = sched.trains;
+        rail.stationNames = sched.stationNames;
+        rail.stations = new Float32Array(sched.stations);
+        rail.intervals = new Int32Array(sched.intervals);
+        rail.endpoints = sched.endpoints;
+        rail.labels.trains = sched.trains;
+        rail.labels.stations = sched.stationNames;
+        rail.labels.endpoints = sched.endpoints;
+        rail._trainIvCache = new Map();
+        rail.byHour = indexIntervals(rail.intervals, rail.stations);
+        // pathGrade/stationGrade 保留 bin 原值：几何与路径索引一致，分级不受时刻源切换影响
+      } catch (e) {
+        console.warn('路路通时刻加载失败，回退 bin 自带时刻:', e);
+      }
+    }
+    return rail;
   }
 
   function parseBin(buf) {

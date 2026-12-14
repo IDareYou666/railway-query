@@ -122,6 +122,35 @@ body {
   font-size: 10px; color: var(--muted); opacity: 0.7;
   pointer-events: none; z-index: 2;
 }
+/* 途经线路面板（可折叠表格） */
+.route-lines { margin: 10px 0; border: 1px solid var(--panel-border); border-radius: 10px; overflow: hidden; }
+.route-lines summary {
+  list-style: none; cursor: pointer; padding: 9px 12px;
+  font-size: 12.5px; font-weight: 600; color: var(--accent);
+  display: flex; align-items: center; gap: 8px;
+}
+.route-lines summary::-webkit-details-marker { display: none; }
+.route-lines summary::before { content: '▸'; font-size: 11px; transition: transform .15s; }
+.route-lines[open] summary::before { transform: rotate(90deg); }
+.rl-count { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--muted); }
+.rl-scroll { max-height: 200px; overflow-y: auto; border-top: 1px solid var(--panel-border); }
+.rl-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.rl-table th {
+  position: sticky; top: 0; background: var(--panel);
+  text-align: left; padding: 6px 8px; color: var(--muted); font-weight: 500;
+  border-bottom: 1px solid var(--panel-border);
+}
+.rl-table td { padding: 6px 8px; border-bottom: 1px solid var(--panel-border); color: var(--text); }
+.rl-table tr:last-child td { border-bottom: none; }
+.rl-time { margin-left: 5px; font-size: 10px; color: var(--muted); }
+.rl-line { color: var(--accent); }
+.rl-km { white-space: nowrap; text-align: right; }
+/* 办客站(带*)深色高亮；非办客小站(线路所/会让站)淡化 */
+.rl-pass td { color: #aab4bd; }
+.rl-pass .rl-line { color: #aab4bd; }
+.rl-stop td { color: var(--text); }
+.rl-star { color: #f08a24; font-size: 10px; font-weight: 700; margin-left: 1px; vertical-align: super; }
+.rl-line { word-break: break-all; }
 /* 列车状态徽章（原站规则） */
 .train-status { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 8px; font-size: 11px; font-weight: 500; vertical-align: middle; }
 .st-waiting { background: rgba(90,105,120,.14); color: #5a6978; }
@@ -207,14 +236,48 @@ body {
   display: flex; align-items: center; gap: 10px;
   font-size: 12.5px; color: #34495e;
 }
-/* 铁路符号：SVG 铁轨线 + 白色枕木，线宽体现等级（粗高铁/中快铁/细普速） */
-.rail-swatch { width: 36px; height: 12px; flex: none; display: inline-flex; }
-.rail-swatch svg { width: 36px; height: 12px; overflow: visible; }
-.s-high { color: #c32b42; }
-.s-fast { color: #ca671e; }
-.s-normal { color: #25272b; }
-.s-connector { color: #4a4f55; }
-.s-tunnel { color: #25272b; }
+/* 铁路符号：与地图一致——彩色实线本体 + 白色虚线内芯；线宽体现等级 */
+.rail-swatch {
+  width: 36px; height: 12px; flex: none; display: inline-flex;
+  align-items: center; position: relative;
+}
+/* 本体：彩色实线，高度=线宽等级 */
+.rail-swatch::before {
+  content: ''; position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%);
+  height: var(--rw, 4px); background: currentColor; border-radius: 1px;
+}
+/* 内芯：白色虚线（复刻地图 dasharray [2.3333,2.3333]） */
+.rail-core {
+  position: absolute; left: 0; right: 0; top: 50%; transform: translateY(-50%);
+  height: var(--cw, 2px); z-index: 1;
+  background: repeating-linear-gradient(to right,
+    rgba(255,255,255,0.95) 0, rgba(255,255,255,0.95) var(--dash,3px),
+    transparent var(--dash,3px), transparent calc(var(--dash,3px)*2));
+}
+.s-high { color: #c32b42; --rw: 5px; --cw: 2.5px; --dash: 3px; }
+.s-fast { color: #ca671e; --rw: 4px; --cw: 2px; --dash: 3px; }
+.s-normal { color: #25272b; --rw: 3px; --cw: 1.5px; --dash: 2.5px; }
+/* 联络线/专用线：铁轨样式——双平行线 + 垂直枕木短杠（复刻原站 dasharray [.12,1.6667]） */
+.s-connector { color: #25272b; --rw: 4px; }
+.s-connector::before {
+  /* 两条细平行线（上下边缘），中间镂空 */
+  height: 4px;
+  background: linear-gradient(to bottom,
+    currentColor 0, currentColor 1px, transparent 1px, transparent 3px, currentColor 3px, currentColor 4px);
+}
+/* 枕木：垂直短横杠，间距 7px */
+.s-connector .rail-core {
+  height: 6px;
+  background: repeating-linear-gradient(to right,
+    currentColor 0, currentColor 1.4px, transparent 1.4px, transparent 7px);
+}
+/* 隧道：同色虚线 + 白色内芯（原站 markings 对隧道也叠加白芯） */
+.s-tunnel { color: #25272b; --rw: 3px; --cw: 1.5px; --dash: 2.5px; }
+.s-tunnel::before {
+  background: repeating-linear-gradient(to right,
+    currentColor 0, currentColor 6px, transparent 6px, transparent 9px);
+}
+.s-tunnel .rail-core { display: none; }
 /* 车站圆点 */
 .dot-swatch { width: 11px; height: 11px; border-radius: 50%; flex: none; margin: 0 9.5px; }
 .d-hub { background: #ab345a; width: 13px; height: 13px; margin: 0 8.5px; }

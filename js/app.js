@@ -23,6 +23,7 @@
   let rail = null;          // 解析后的铁路数据
   let boundaries = null;    // 行政边界 GeoJSON
   let terrain = null;       // 地形晕渲底图
+  let routeLines = null;    // 车次→完整经由（线路上全部站点，CC BY 4.0）
   let tileSource = null;    // 分类瓦片数据源
   let loadedZoom = -1;      // 已加载的瓦片层级
   let view = { cx: 0.79, cy: 0.39, zoom: 5.2 }; // 视图中心(mercator)+缩放
@@ -87,11 +88,23 @@
           return await fetch('data/boundaries.json').then(x => x.json());
         }
       };
-      const [r, b] = await Promise.all([
-        R.loadRail('data/train-simulation-v1.bin.gz'),
-        loadBoundaries()
+      const loadRouteLines = async () => {
+        try {
+          const resp = await fetch('data/route-full.json.gz');
+          if (!resp.ok) return null;
+          const gzBuf = await resp.arrayBuffer();
+          const txt = await new Response(
+            new Blob([gzBuf]).stream().pipeThrough(new DecompressionStream('gzip'))
+          ).text();
+          return JSON.parse(txt);
+        } catch (_) { return null; }
+      };
+      const [r, b, rl] = await Promise.all([
+        R.loadRail('data/train-simulation-v1.bin.gz', 'data/schedule.json.gz'),
+        loadBoundaries(),
+        loadRouteLines()
       ]);
-      rail = r; boundaries = b;
+      rail = r; boundaries = b; routeLines = rl;
       // 地形底图异步加载，失败不影响铁路显示
       if (window.Terrain) {
         terrain = new window.Terrain();
@@ -759,6 +772,33 @@
     bgDirty = true;
   }
 
+  // 生成"途经线路"完整经由表（含不办客小站），办客站带*高亮，客里表里程
+  function buildRouteLinesHtml(idx) {
+    const data = routeLines && routeLines[idx];
+    if (!data || !data.stops || !data.stops.length) return '';
+    const stops = data.stops; // [[站名, km, 是否办客, 线路名], ...]
+    // 站名->发车时间
+    const timeByStation = new Map();
+    for (const o of R.trainIntervals(rail, idx)) {
+      const b = o * 6, sn = rail.stationNames[rail.intervals[b + 3]];
+      if (sn && !timeByStation.has(sn)) timeByStation.set(sn, rail.intervals[b]);
+    }
+    let rows = '';
+    for (const [sname, km, isStop, line] of stops) {
+      const t = timeByStation.get(sname);
+      // 办客站：带*高亮深色；非办客小站：淡化
+      const cls = isStop ? 'rl-stop' : 'rl-pass';
+      rows += `<tr class="${cls}"><td>${escapeHtml(sname)}` +
+              (isStop ? '<sup class="rl-star">*</sup>' : '') +
+              (t != null && isStop ? `<span class="rl-time">${R.fmtMinute(t)}</span>` : '') +
+              `</td><td class="rl-line">${escapeHtml(line || '—')}</td>` +
+              `<td class="rl-km">${km}km</td></tr>`;
+    }
+    return `<details class="route-lines"><summary>途经线路 <span class="rl-count">${stops.length}站</span></summary>` +
+           `<div class="rl-scroll"><table class="rl-table"><thead><tr><th>车站</th><th>线路名称</th><th>里程</th></tr></thead>` +
+           `<tbody>${rows}</tbody></table></div></details>`;
+  }
+
   function showResult(idx, query) {
     if (idx == null) {
       document.getElementById('resultBody').innerHTML = `<div class="res-head">未找到车次 ${escapeHtml(query)}</div><div class="res-sub">试试完整车次号，如 Z176、V786、C15</div>`;
@@ -806,6 +846,8 @@
       html += `<div class="res-status">该车此刻不在运行中</div>`;
       html += `<div class="res-sub">共 ${ivs.length} 个运行区间</div>`;
     }
+    // 途经线路面板（可折叠）
+    html += buildRouteLinesHtml(idx);
     // 时刻表（前后几站）
     html += '<div class="res-timeline">';
     // 整趟车时刻表：全部运行段按发车时间排序（跳过停站占位行），卡片内可上下滚动
