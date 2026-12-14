@@ -466,8 +466,9 @@
 
     // 地图拖拽 / 缩放
     let dragging = false, lastX = 0, lastY = 0, downX = 0, downY = 0;
+    // Pointer 事件只处理鼠标；触摸的拖拽/缩放交给 touch 事件，避免两套逻辑打架导致跳屏
     canvas.addEventListener('pointerdown', e => {
-      // 用户手动拖动地图 → 暂停镜头跟踪，让地图可自由滑动
+      if (e.pointerType !== 'mouse') return;
       followTrain = false;
       suggestEl.classList.add('hidden');
       downX = e.clientX; downY = e.clientY;
@@ -475,7 +476,7 @@
       canvas.setPointerCapture(e.pointerId);
     });
     canvas.addEventListener('pointermove', e => {
-      if (!dragging) return;
+      if (e.pointerType !== 'mouse' || !dragging) return;
       const dx = e.clientX - lastX, dy = e.clientY - lastY;
       lastX = e.clientX; lastY = e.clientY;
       view.cx = clamp(view.cx - dx / scale(), BOUNDS.x0, BOUNDS.x1);
@@ -483,15 +484,15 @@
       bgDirty = true; needRedraw = true;
     });
     canvas.addEventListener('pointerup', e => {
+      if (e.pointerType !== 'mouse') return;
       dragging = false;
       try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
-      // 点地图(几乎没移动)切换结果卡显示/隐藏；拖拽不触发
       const moved = Math.hypot(e.clientX - downX, e.clientY - downY);
       if (moved < 6 && selectedTrain != null && rail) {
         if (resultEl.classList.contains('hidden')) {
-          showResult(selectedTrain, rail.trains[selectedTrain]); // 展开
+          showResult(selectedTrain, rail.trains[selectedTrain]);
         } else {
-          resultEl.classList.add('hidden'); // 收起
+          resultEl.classList.add('hidden');
         }
       }
     });
@@ -507,38 +508,63 @@
       bgDirty = true; needRedraw = true;
     }, { passive: false });
     // 双指缩放：以两指中点为锚点缩放(该点地理位置不动)，手势中变换预览，松手后完整重绘
-    let pinchDist = 0, pinchAnchor = null; // anchor: {mercX,mercY, screenX, screenY}
+    let pinchDist = 0, pinchAnchor = null;
+    let touchLast = null, touchMoved = 0; // 单指拖拽用
     canvas.addEventListener('touchstart', e => {
+      suggestEl.classList.add('hidden');
       if (e.touches.length === 2) {
         pinchDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
         const mx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
         const my = (e.touches[0].clientY + e.touches[1].clientY) / 2;
         pinchAnchor = { ...screenToMerc(mx, my), sx: mx, sy: my };
         pinching = true;
+        touchLast = null; // 进入双指，取消单指拖拽
+      } else if (e.touches.length === 1) {
+        touchLast = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+        touchMoved = 0;
       }
     }, { passive: true });
     canvas.addEventListener('touchmove', e => {
       if (e.touches.length === 2 && pinchDist) {
         e.preventDefault();
-        followTrain = false; // 用户双指缩放 → 暂停镜头跟踪
+        followTrain = false;
         const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
         view.zoom = clamp(view.zoom + Math.log2(d / pinchDist), 4.5, 16);
-        // 保持两指中点的地理位置不动：调整 view 中心
         if (pinchAnchor) {
           const sc = scale();
           view.cx = clamp(pinchAnchor[0] - (pinchAnchor.sx - W/2) / sc, BOUNDS.x0, BOUNDS.x1);
           view.cy = clamp(pinchAnchor[1] - (pinchAnchor.sy - H/2) / sc, BOUNDS.y0, BOUNDS.y1);
         }
         pinchDist = d;
-        needRedraw = true; // 手势中不设 bgDirty，走变换预览
+        needRedraw = true;
+      } else if (e.touches.length === 1 && touchLast && !pinching) {
+        // 单指拖拽
+        e.preventDefault();
+        followTrain = false;
+        const t = e.touches[0];
+        const dx = t.clientX - touchLast.x, dy = t.clientY - touchLast.y;
+        touchMoved += Math.hypot(dx, dy);
+        touchLast = { x: t.clientX, y: t.clientY };
+        view.cx = clamp(view.cx - dx / scale(), BOUNDS.x0, BOUNDS.x1);
+        view.cy = clamp(view.cy - dy / scale(), BOUNDS.y0, BOUNDS.y1);
+        bgDirty = true; needRedraw = true;
       }
     }, { passive: false });
-    const endPinch = () => {
-      if (pinching) { pinching = false; bgDirty = true; needRedraw = true; }
-      pinchDist = 0;
+    const endTouch = e => {
+      if (pinching) {
+        if (e.touches.length < 2) { pinching = false; bgDirty = true; needRedraw = true; }
+        pinchDist = 0; pinchAnchor = null;
+      } else if (e.touches.length === 0 && touchLast) {
+        // 单指点击(几乎没移动) → 切换结果卡
+        if (touchMoved < 6 && selectedTrain != null && rail) {
+          if (resultEl.classList.contains('hidden')) showResult(selectedTrain, rail.trains[selectedTrain]);
+          else resultEl.classList.add('hidden');
+        }
+        touchLast = null;
+      }
     };
-    canvas.addEventListener('touchend', endPinch, { passive: true });
-    canvas.addEventListener('touchcancel', endPinch, { passive: true });
+    canvas.addEventListener('touchend', endTouch, { passive: true });
+    canvas.addEventListener('touchcancel', endTouch, { passive: true });
   }
 
   function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
